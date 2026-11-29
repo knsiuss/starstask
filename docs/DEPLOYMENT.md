@@ -62,6 +62,22 @@ What each migration does is listed in `docs/DATABASE.md`. `db push` does **not**
 `supabase/seed.sql`; the seed is development-only (course catalogue). Add `--include-seed`
 explicitly if you want those six courses in a staging project.
 
+**One-time history alignment (already-linked projects only).** Four migrations were
+renumbered so that an empty database applies them in dependency order — `db reset` and
+CI failed before that, because a migration altered a table another file had not created
+yet. A project that already applied the old versions must repoint its history once,
+before the next `db push`:
+
+```bash
+supabase migration repair --status reverted 20261116180530 20261119075036 20261119081753
+supabase migration repair --status applied 20261146000100 20270203000000 20270204000000
+supabase db push --dry-run
+supabase db push
+```
+
+The renumbered files are identical in effect (they only redefine functions and enable
+RLS), so re-applying them is safe. Projects created after this change need nothing.
+
 Verify afterwards:
 
 ```sql

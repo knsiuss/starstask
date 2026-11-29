@@ -115,8 +115,9 @@ export async function beginVerification(
 /**
  * Grants class representative access (a class_admins row) directly.
  *
- * Temporary path while verification review is disabled. The RPC re-checks
- * membership, class status, and the 5-representatives-per-class cap; this
+ * Bootstrap path for a class that has no admin yet, while verification review
+ * is disabled. The RPC re-checks membership, class status, the caller's
+ * university membership, and whether the class already has an admin; this
  * wrapper only translates its outcome codes into API errors.
  */
 export async function becomeClassRepresentative(
@@ -149,6 +150,18 @@ export async function becomeClassRepresentative(
         403,
         "not_member",
         "Join the class before becoming its representative.",
+      );
+    case "tenant_mismatch":
+      throw new ApiError(
+        403,
+        "tenant_mismatch",
+        "This class belongs to a university you are not a member of.",
+      );
+    case "bootstrap_closed":
+      throw new ApiError(
+        409,
+        "bootstrap_closed",
+        "This class already has a representative. Ask them to appoint you.",
       );
     case "class_inactive":
       throw new ApiError(

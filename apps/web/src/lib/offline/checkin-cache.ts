@@ -1,9 +1,11 @@
-import { getCacheStore, LAST_VIEW_KEY } from "./db";
+import { getCacheStore, getOfflineOwner, LAST_VIEW_KEY } from "./db";
 import type { OfflineCheckInStateSlot, OfflineCheckInView } from "./types";
 
 type CachedViewRecord = OfflineCheckInView & {
   key: string;
   savedAt: number;
+  /** The account that produced this view; a foreign record is never shown. */
+  ownerId: string | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -95,6 +97,10 @@ function isViewRecord(value: unknown): value is CachedViewRecord {
     return false;
   }
 
+  if (typeof value.ownerId !== "string" && value.ownerId !== null) {
+    return false;
+  }
+
   if (!Array.isArray(value.meetings) || !Array.isArray(value.activeSessions)) {
     return false;
   }
@@ -114,9 +120,16 @@ function isViewRecord(value: unknown): value is CachedViewRecord {
  * UI path that called it.
  */
 export async function saveLastView(view: OfflineCheckInView): Promise<void> {
+  const ownerId = getOfflineOwner();
+
+  if (!ownerId) {
+    return;
+  }
+
   const record: CachedViewRecord = {
     key: LAST_VIEW_KEY,
     savedAt: Date.now(),
+    ownerId,
     meetings: view.meetings,
     identity: view.identity,
     activeSessions: view.activeSessions,
@@ -154,6 +167,13 @@ export async function readLastView(): Promise<OfflineCheckInView | null> {
       });
 
       if (!isViewRecord(raw)) {
+        return null;
+      }
+
+      // The cached attendance view carries a name and NIM. Showing another
+      // account's view on a shared device would prefill their identity, so a
+      // record is only readable by the account that saved it.
+      if (raw.ownerId !== getOfflineOwner()) {
         return null;
       }
 

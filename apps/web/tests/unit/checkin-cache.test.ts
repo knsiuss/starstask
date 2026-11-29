@@ -249,11 +249,16 @@ const harness = new Harness();
 
 const originalIndexedDb = globalThis.indexedDB;
 
-beforeEach(() => {
+const TEST_OWNER = "user-test-owner";
+
+beforeEach(async () => {
   harness.stores.clear();
   harness.failNextRequests = 0;
   harness.version = 0;
   globalThis.indexedDB = harness.factory as unknown as IDBFactory;
+
+  const { setOfflineOwner } = await import("@/lib/offline/db");
+  setOfflineOwner(TEST_OWNER);
 });
 
 afterEach(() => {
@@ -414,5 +419,22 @@ describe("corruption handling", () => {
     const { readLastView } = await loadCache();
 
     expect(await readLastView()).toBeNull();
+  });
+});
+
+describe("per-account isolation", () => {
+  it("never shows one account's cached identity to another", async () => {
+    const { saveLastView, readLastView } = await loadCache();
+    const { setOfflineOwner } = await import("@/lib/offline/db");
+
+    await saveLastView(SAMPLE_VIEW);
+
+    setOfflineOwner("user-somebody-else");
+
+    expect(await readLastView()).toBeNull();
+
+    setOfflineOwner(TEST_OWNER);
+
+    expect(await readLastView()).not.toBeNull();
   });
 });

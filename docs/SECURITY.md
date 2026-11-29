@@ -53,6 +53,8 @@
 | Read verification evidence          | ✗    | own, or platform admin if submitted | —     |
 | Decide a verification request       | ✗    | ✗ (platform admin only, never own)  | —     |
 | Revoke verification-granted access  | ✗    | ✗ (platform admin only)             | —     |
+| Join a class by name                | ✗    | own university, or tenant-less      | —     |
+| Claim class admin (representative)  | ✗    | bootstrap only, own university      | —     |
 
 Class roles and their full capability table are in
 [docs/CLASSES.md](./CLASSES.md#2-roles-and-permissions).
@@ -60,6 +62,14 @@ Class roles and their full capability table are in
 Enforcement is duplicated on purpose: the server filters by `user_id`, and RLS applies the
 same predicate. Either layer alone would still be correct; together they survive a bug in
 the other.
+
+Two of these rows deserve a note. **Join a class by name** matches only classes of the
+caller's own university (plus classes with no university, which are self-organized and
+have no tenant to cross), so a typed name can never reach another tenant's class.
+**Claim class admin** is a bootstrap, not a promotion: `become_class_representative`
+requires an active membership in the class's university and grants only while the class
+has no admin at all. Once one exists, representatives are appointed through the class
+admin flow instead of self-declared.
 
 ## 3. RLS details
 

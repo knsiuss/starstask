@@ -1,4 +1,9 @@
-import { clearOfflineStores, getOutboxStore, requestToPromise } from "./db";
+import {
+  clearOfflineStores,
+  getOfflineOwner,
+  getOutboxStore,
+  requestToPromise,
+} from "./db";
 import type {
   CheckinOutboxBody,
   CheckinOutboxEntry,
@@ -130,12 +135,37 @@ async function readAllEntries(): Promise<CheckinOutboxEntry[]> {
   });
 }
 
+/**
+ * Entries captured by the signed-in account.
+ *
+ * Every read goes through here: a record left behind by a previous student on
+ * this device is kept for that student's next sign-in, but it is never listed,
+ * counted, or replayed while somebody else is signed in.
+ */
+async function readOwnedEntries(): Promise<CheckinOutboxEntry[]> {
+  const ownerId = getOfflineOwner();
+
+  if (!ownerId) {
+    return [];
+  }
+
+  const entries = await readAllEntries();
+
+  return entries.filter((entry) => entry.userId === ownerId);
+}
+
 function isOutboxEntry(value: unknown): value is CheckinOutboxEntry {
   if (!isRecord(value)) {
     return false;
   }
 
   if (typeof value.id !== "string" || !isKind(value.kind)) {
+    return false;
+  }
+
+  // Records written before entries carried an owner are unowned, not "the
+  // current user's": they are never replayed under whoever is signed in now.
+  if (typeof value.userId !== "string" || value.userId.length === 0) {
     return false;
   }
 
@@ -194,7 +224,9 @@ async function notifyListeners(): Promise<void> {
     return;
   }
 
-  const snapshot = await readAllEntries();
+  // Subscribers see only the signed-in owner's records, the same view `list()`
+  // returns, so the badge and the cards cannot count somebody else's taps.
+  const snapshot = await readOwnedEntries();
 
   for (const listener of [...listeners]) {
     try {
@@ -220,11 +252,20 @@ export async function enqueue(
     throw new Error("sessionId is required to enqueue a check-in");
   }
 
+  const ownerId = getOfflineOwner();
+
+  // Fail closed: an unowned record could only be replayed by whoever signs in
+  // next, which is exactly the cross-account delivery this field prevents.
+  if (!ownerId) {
+    throw new Error("A signed-in owner is required to queue a check-in");
+  }
+
   const now = Date.now();
   const id = crypto.randomUUID();
 
   const entry: CheckinOutboxEntry = {
     id,
+    userId: ownerId,
     kind,
     endpoint: buildEndpoint(kind, sessionId),
     sessionId: sessionId.trim(),
@@ -252,20 +293,27 @@ export async function enqueue(
 }
 
 export async function list(): Promise<CheckinOutboxEntry[]> {
-  const entries = await readAllEntries();
+  const entries = await readOwnedEntries();
 
   return entries.sort((left, right) => left.createdAt - right.createdAt);
 }
 
-export async function count(): Promise<number> {
-  const entries = await readAllEntries();
+/**
+ * Unresolved entries as the badge and the cards count them: in-flight and
+ * stale `syncing` records are unresolved too, so a crashed tap is never
+ * invisible. One predicate, used by the badge and the card reconcile alike, so
+ * the two can never disagree.
+ */
+export function isUnresolved(entry: CheckinOutboxEntry): boolean {
+  return entry.status === "pending_sync" || entry.status === "syncing";
+}
 
-  // Unresolved entries include in-flight and stale `syncing` ones, so a
-  // crashed tap is never invisible to the badge. Cards reconcile the same
-  // way.
-  return entries.filter(
-    (entry) => entry.status === "pending_sync" || entry.status === "syncing",
-  ).length;
+export function countUnresolved(entries: CheckinOutboxEntry[]): number {
+  return entries.filter(isUnresolved).length;
+}
+
+export async function count(): Promise<number> {
+  return countUnresolved(await readOwnedEntries());
 }
 
 export async function remove(id: string): Promise<void> {
@@ -386,6 +434,12 @@ async function claimEntry(
     const raw = await requestToPromise(store.get(entry.id));
 
     if (!isOutboxEntry(raw)) {
+      return null;
+    }
+
+    // Re-check ownership inside the write transaction: the snapshot was taken
+    // earlier in this flush, and only the signed-in owner may claim a record.
+    if (raw.userId !== getOfflineOwner()) {
       return null;
     }
 

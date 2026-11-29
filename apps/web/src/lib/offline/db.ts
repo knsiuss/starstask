@@ -17,6 +17,26 @@ export const CACHE_STORE = "checkin_cache";
 /** Fixed key for the single cached view record inside `checkin_cache`. */
 export const LAST_VIEW_KEY = "last-view";
 
+/**
+ * The signed-in user that owns the on-device stores.
+ *
+ * IndexedDB belongs to the device, not to the account, so every record carries
+ * its owner and every read filters by it: a shared phone must never replay one
+ * student's queued check-in under the next student's session. The owner lives
+ * here because both stores need it and this is the module they share; the
+ * offline provider sets it from the server-rendered session before any child
+ * effect can read a record.
+ */
+let offlineOwnerId: string | null = null;
+
+export function setOfflineOwner(userId: string | null): void {
+  offlineOwnerId = userId;
+}
+
+export function getOfflineOwner(): string | null {
+  return offlineOwnerId;
+}
+
 function getIdb(): IDBFactory {
   const idb = globalThis.indexedDB;
 

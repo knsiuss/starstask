@@ -126,10 +126,18 @@ export async function POST(request: Request) {
               .limit(10)
           : null;
 
+      // Fail closed: with no active university membership the caller may only
+      // see tenant-less classes (self-organized ones). Never the whole
+      // directory, which is what an unfiltered service-role query returns.
       if (scopedUniversityIds.length > 0) {
         slugQuery = slugQuery.in("university_id", scopedUniversityIds);
         if (codeQuery) {
           codeQuery = codeQuery.in("university_id", scopedUniversityIds);
+        }
+      } else {
+        slugQuery = slugQuery.is("university_id", null);
+        if (codeQuery) {
+          codeQuery = codeQuery.is("university_id", null);
         }
       }
 
@@ -167,6 +175,8 @@ export async function POST(request: Request) {
 
       if (scopedUniversityIds.length > 0) {
         nameQuery = nameQuery.in("university_id", scopedUniversityIds);
+      } else {
+        nameQuery = nameQuery.is("university_id", null);
       }
 
       const { data } = await nameQuery;

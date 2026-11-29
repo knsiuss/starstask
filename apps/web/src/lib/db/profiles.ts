@@ -23,8 +23,51 @@ export type CreateClassRpcInput = {
   joinPolicy: "invitation" | "open";
 };
 
+import { getSessionUser } from "@/lib/auth/session";
 import { DataAccessError } from "@/lib/db/assignments";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+
+/**
+ * The tenant a class created by this student belongs to.
+ *
+ * Resolved from the caller's own active university membership (the RLS policy
+ * on `university_memberships` restricts the read to their rows). The RPC
+ * already accepts and validates `p_university_id`; passing it is what keeps a
+ * self-organized class inside its university instead of leaving
+ * `classes.university_id` NULL, which made every academic-admin route answer
+ * `class_unlinked` for that class.
+ *
+ * A caller with no membership, or with memberships in more than one
+ * university, gets NULL rather than an arbitrary pick: the class is created
+ * tenant-less, exactly as before, and can be linked later.
+ */
+async function resolveCreatorUniversityId(): Promise<string | null> {
+  const session = await getSessionUser();
+
+  if (!session) {
+    return null;
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("university_memberships")
+    .select("university_id")
+    .eq("user_id", session.user.id)
+    .eq("status", "active");
+
+  if (error) {
+    throw new DataAccessError("Could not resolve your university", error.code);
+  }
+
+  const universityIds = [
+    ...new Set((data ?? []).map((row) => row.university_id)),
+  ];
+  const [onlyUniversityId] = universityIds;
+
+  return universityIds.length === 1 && onlyUniversityId
+    ? onlyUniversityId
+    : null;
+}
 
 /**
  * The caller's own profile, including the private full name and NIM.
@@ -151,6 +194,7 @@ export async function createClassAsStudent(
   input: CreateClassRpcInput,
 ): Promise<string> {
   const supabase = await createSupabaseServerClient();
+  const universityId = await resolveCreatorUniversityId();
   const { data, error } = await supabase.rpc("create_class_as_student", {
     p_proposed_slug: input.slug,
     p_proposed_name: input.name,
@@ -159,6 +203,7 @@ export async function createClassAsStudent(
     p_academic_year: input.academicYear,
     p_description: input.description,
     p_join_policy: input.joinPolicy,
+    p_university_id: universityId ?? undefined,
   });
 
   if (error || data === null) {

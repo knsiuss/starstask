@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Hand-written in-test IndexedDB stub (no new dependencies, per the milestone
@@ -348,8 +348,12 @@ function errorResponse(status: number, code: string): Response {
   });
 }
 
-beforeEach(() => {
+const TEST_OWNER = "user-test-owner";
+
+beforeEach(async () => {
   installFakeIndexedDb();
+  const { setOfflineOwner } = await import("@/lib/offline/db");
+  setOfflineOwner(TEST_OWNER);
 });
 
 afterEach(() => {
@@ -735,5 +739,49 @@ describe("stale syncing entries", () => {
     expect(replayCalls).toBe(0);
     expect(result.sent).toBe(0);
     expect(await count()).toBe(1);
+  });
+});
+
+describe("per-account ownership", () => {
+  it("stamps the signed-in account on every queued tap", async () => {
+    const { enqueue } = await loadOutbox();
+    const entry = await enqueue("session", "session-owner", SESSION_BODY);
+
+    expect(entry.userId).toBe(TEST_OWNER);
+  });
+
+  it("refuses to queue without a signed-in owner", async () => {
+    const { enqueue } = await loadOutbox();
+    const { setOfflineOwner } = await import("@/lib/offline/db");
+
+    setOfflineOwner(null);
+
+    await expect(
+      enqueue("session", "session-ownerless", SESSION_BODY),
+    ).rejects.toThrow(/owner/i);
+  });
+
+  it("never lists, counts, or replays another account's tap", async () => {
+    const { enqueue, list, count, flush } = await loadOutbox();
+    const { setOfflineOwner } = await import("@/lib/offline/db");
+
+    await enqueue("session", "session-a", SESSION_BODY);
+
+    setOfflineOwner("user-somebody-else");
+
+    expect(await list()).toEqual([]);
+    expect(await count()).toBe(0);
+
+    const fetchImpl = vi.fn(async () => okSessionResponse());
+    const result = await flush(fetchImpl);
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.sent).toBe(0);
+    expect(result.outcomes).toEqual([]);
+
+    // The record survives for its real owner on their next sign-in.
+    setOfflineOwner(TEST_OWNER);
+
+    expect(await list()).toHaveLength(1);
   });
 });

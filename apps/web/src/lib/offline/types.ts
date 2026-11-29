@@ -27,6 +27,12 @@ export type CheckinOutboxBody = {
 export type CheckinOutboxEntry = {
   /** uuid generated per tap; id === clientRequestId. */
   id: string;
+  /**
+   * The account that captured this tap. Replay only ever runs for the signed-in
+   * owner, so a shared device cannot deliver one student's check-in under the
+   * next student's session.
+   */
+  userId: string;
   kind: CheckinOutboxKind;
   /** Fixed by kind; never free-form, never interpolable from user input. */
   endpoint: string;

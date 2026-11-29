@@ -13,10 +13,14 @@ import { registerServiceWorker } from "@/lib/push/service-worker";
  * Renders nothing else and swallows failures: browsers without service worker
  * support (or with it disabled) still get the complete website.
  */
-export function ServiceWorkerRegistration() {
+export function ServiceWorkerRegistration({
+  userId,
+}: {
+  userId: string | null;
+}) {
   useEffect(() => {
     void registerServiceWorker();
   }, []);
 
-  return <OfflineOutboxProvider />;
+  return <OfflineOutboxProvider userId={userId} />;
 }

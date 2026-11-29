@@ -2,11 +2,16 @@ import Link from "next/link";
 
 import { ArrowRight, Calendar, MapPin } from "lucide-react";
 
+import { toJakartaDateKey } from "@starstask/shared";
+
 import type { PluginEvent } from "@/features/plugins/types";
 
 /** Dashboard rail widget: up to 3 upcoming UNPAM events. Rendered only for UNPAM members. */
 export function UnpamWidget({ events }: { events: PluginEvent[] }) {
-  const todayKey = new Date().toISOString().slice(0, 10);
+  // Event dates are Jakarta calendar days, so "today" must be the Jakarta day
+  // too. A UTC key would still read yesterday between 00:00 and 06:59 WIB and
+  // list a finished event as upcoming.
+  const todayKey = toJakartaDateKey(new Date());
   const upcoming = events
     .filter((event) => event.startsAt >= todayKey)
     .slice(0, 3);

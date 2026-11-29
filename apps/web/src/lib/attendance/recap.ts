@@ -18,8 +18,20 @@ export type AttendanceRecapCell = {
   status: string;
 };
 
-/** NR older than this after finalization counts as absent (24 hours). */
-const NR_ABSENT_AFTER_MS = 24 * 60 * 60 * 1000;
+/**
+ * A meeting finalized more than this ago counts an NR row as absent (no-show),
+ * not merely unrecorded. One hour is the grace window for a lecturer to record a
+ * late arrival; after that the student is treated as absent.
+ */
+const NR_ABSENT_AFTER_MS = 60 * 60 * 1000;
+
+/** True once a finalized meeting is past the NR grace window. */
+function isFinalizedOverdue(meeting: AttendanceRecapMeeting): boolean {
+  return (
+    meeting.finalizedAt !== null &&
+    Date.now() - Date.parse(meeting.finalizedAt) > NR_ABSENT_AFTER_MS
+  );
+}
 
 /**
  * Builds the semester matrix.
@@ -92,11 +104,20 @@ export function buildAttendanceRecap(input: {
         const cell = cellByKey.get(
           recapCellKey(meeting.sessionId, member.userId),
         );
-        const status = !meeting.opened
+        const stored = !meeting.opened
           ? "not_applicable"
           : cell === undefined || !cell.eligible
             ? "not_applicable"
             : toAttendanceCellStatus(cell.status);
+
+        // Policy: a meeting finalized more than an hour ago with no record
+        // counts as absent (no-show), not merely unrecorded. Recent meetings
+        // stay NR so lecturers can still record late arrivals. The cell shows
+        // the effective status so the row and the totals agree.
+        const status =
+          stored === "not_recorded" && isFinalizedOverdue(meeting)
+            ? "absent"
+            : stored;
 
         cells[meeting.sessionId] = status;
 
@@ -116,20 +137,8 @@ export function buildAttendanceRecap(input: {
           absent += 1;
           outcomes.push("absent");
         } else if (status === "not_recorded") {
-          // Policy: a meeting finalized more than 24h ago with no record
-          // counts as absent (no-show), not merely unrecorded. Recent
-          // meetings stay NR so lecturers can still record late arrivals.
-          const finalizedOverdue =
-            meeting.finalizedAt !== null &&
-            Date.now() - Date.parse(meeting.finalizedAt) > NR_ABSENT_AFTER_MS;
-
-          if (finalizedOverdue) {
-            absent += 1;
-            outcomes.push("absent");
-          } else {
-            notRecorded += 1;
-            outcomes.push("unrecorded");
-          }
+          notRecorded += 1;
+          outcomes.push("unrecorded");
         }
       }
 

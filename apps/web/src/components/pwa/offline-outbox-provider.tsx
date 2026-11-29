@@ -6,9 +6,11 @@ import { OutboxPendingBadge } from "@/components/attendance/outbox-pending-badge
 import {
   clearAll,
   count,
+  countUnresolved,
   flush,
   subscribe,
 } from "@/lib/offline/checkin-outbox";
+import { setOfflineOwner } from "@/lib/offline/db";
 
 const FLUSH_INTERVAL_MS = 30_000;
 
@@ -63,8 +65,13 @@ async function requestBackgroundSync(): Promise<void> {
  * the only place that can touch the stores with the user present); the SW
  * never performs fetches itself.
  */
-export function OfflineOutboxProvider() {
+export function OfflineOutboxProvider({ userId }: { userId: string | null }) {
   const [state, setState] = useState<OutboxState>(INITIAL_STATE);
+
+  // Set during render, not in an effect: child effects (the attendance views
+  // reading the cached payload) run before this component's effects, so the
+  // owner must already be known when they read. The setter is idempotent.
+  setOfflineOwner(userId);
 
   useEffect(() => {
     let cancelled = false;
@@ -72,9 +79,7 @@ export function OfflineOutboxProvider() {
     let previousPendingCount = 0;
 
     const unsubscribe = subscribe((entries) => {
-      const pendingCount = entries.filter(
-        (entry) => entry.status === "pending_sync",
-      ).length;
+      const pendingCount = countUnresolved(entries);
 
       const enqueuedMore = pendingCount > previousPendingCount;
 

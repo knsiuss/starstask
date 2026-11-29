@@ -247,7 +247,10 @@ describe("buildAttendanceRecap", () => {
 
   it("treats an unknown stored status as not recorded rather than present", () => {
     const recap = buildAttendanceRecap({
-      meetings: [meeting({ sessionId: "s1", meetingNumber: 1 })],
+      // Not finalized: the row stays NR regardless of the absent window.
+      meetings: [
+        meeting({ sessionId: "s1", meetingNumber: 1, finalizedAt: null }),
+      ],
       roster: roster.slice(0, 1),
       cells: [
         {
@@ -261,5 +264,55 @@ describe("buildAttendanceRecap", () => {
 
     expect(recap.students[0]?.cells.s1).toBe("not_recorded");
     expect(recap.students[0]?.totals.present).toBe(0);
+  });
+
+  it("counts an NR row as absent once the meeting was finalized over an hour ago", () => {
+    const recap = buildAttendanceRecap({
+      meetings: [
+        meeting({
+          sessionId: "s1",
+          meetingNumber: 1,
+          finalizedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        }),
+      ],
+      roster: roster.slice(0, 1),
+      cells: [
+        {
+          sessionId: "s1",
+          userId: "user-budi",
+          eligible: true,
+          status: "not_recorded",
+        },
+      ],
+    });
+
+    expect(recap.students[0]?.cells.s1).toBe("absent");
+    expect(recap.students[0]?.totals.absent).toBe(1);
+    expect(recap.students[0]?.totals.notRecorded).toBe(0);
+  });
+
+  it("keeps an NR row inside the one hour grace window", () => {
+    const recap = buildAttendanceRecap({
+      meetings: [
+        meeting({
+          sessionId: "s1",
+          meetingNumber: 1,
+          finalizedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+        }),
+      ],
+      roster: roster.slice(0, 1),
+      cells: [
+        {
+          sessionId: "s1",
+          userId: "user-budi",
+          eligible: true,
+          status: "not_recorded",
+        },
+      ],
+    });
+
+    expect(recap.students[0]?.cells.s1).toBe("not_recorded");
+    expect(recap.students[0]?.totals.notRecorded).toBe(1);
+    expect(recap.students[0]?.totals.absent).toBe(0);
   });
 });

@@ -4,6 +4,7 @@ import { Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 
+import { wipeOfflineStorage } from "@/components/pwa/account-wipe";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -85,7 +86,12 @@ export function AccountDeleteDialog({
         return;
       }
 
-      void fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
+      // The account is gone, so nothing may survive on this device: the same
+      // wipe the sign-out menu performs, awaited before navigating.
+      const wiped = wipeOfflineStorage().catch(() => undefined);
+
+      await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
+      await wiped;
       setOpen(false);
       onDeleted();
       router.push("/?account=deleted");

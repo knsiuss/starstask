@@ -7,6 +7,7 @@ import { ServiceWorkerRegistration } from "@/components/pwa/service-worker-regis
 import { PostHogProvider } from "@/components/analytics/posthog-provider";
 import { THEME_BOOT_SCRIPT } from "@/lib/theme";
 import { ToastProvider } from "@/components/ui/toast";
+import { getSessionUser } from "@/lib/auth/session";
 import { getSiteUrl } from "@/lib/env/public";
 
 import "./globals.css";
@@ -84,6 +85,7 @@ export default async function RootLayout({
   children: ReactNode;
 }) {
   const headerList = await headers();
+  const session = await getSessionUser();
   const cspHeader = headerList.get("content-security-policy");
   const nonce =
     headerList.get("x-nonce") ||
@@ -111,7 +113,7 @@ export default async function RootLayout({
         <PostHogProvider>
           <ToastProvider>
             {children}
-            <ServiceWorkerRegistration />
+            <ServiceWorkerRegistration userId={session?.user.id ?? null} />
           </ToastProvider>
         </PostHogProvider>
       </body>

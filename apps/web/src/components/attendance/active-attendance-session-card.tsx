@@ -30,7 +30,13 @@ import type {
   AttendanceCheckInStatus,
 } from "@/lib/attendance/types";
 import { describeCheckInFailure } from "@/lib/attendance/check-in-errors";
-import { enqueue, list as listOutbox } from "@/lib/offline/checkin-outbox";
+import {
+  enqueue,
+  isUnresolved,
+  list as listOutbox,
+  remove as removeOutboxEntry,
+  subscribe as subscribeOutbox,
+} from "@/lib/offline/checkin-outbox";
 import {
   describeGeolocationError,
   getCurrentPosition,
@@ -92,6 +98,7 @@ export function ActiveAttendanceSessionCard({
   const [pendingSync, setPendingSync] = React.useState(false);
   const [sessionExpired, setSessionExpired] = React.useState(false);
   const pendingCheckIn = React.useRef(false);
+  const failedEntryId = React.useRef<string | null>(null);
 
   const subject = session.subjectName ?? session.courseName;
   const classLine = [session.className, session.classCode, session.semester]
@@ -133,6 +140,8 @@ export function ActiveAttendanceSessionCard({
           return;
         }
 
+        failedEntryId.current = latest.status === "failed" ? latest.id : null;
+
         if (latest.status === "sent" && latest.serverStatus) {
           const serverStatus = latest.serverStatus;
 
@@ -161,7 +170,7 @@ export function ActiveAttendanceSessionCard({
           return;
         }
 
-        if (latest.status === "pending_sync" || latest.status === "syncing") {
+        if (isUnresolved(latest)) {
           setPendingSync(true);
           setSessionExpired(latest.lastError === "http_401");
         }
@@ -174,6 +183,10 @@ export function ActiveAttendanceSessionCard({
 
     void reconcileAsync();
 
+    const unsubscribeOutbox = subscribeOutbox(() => {
+      void reconcileAsync();
+    });
+
     const handleOnline = () => {
       void reconcileAsync();
     };
@@ -182,6 +195,7 @@ export function ActiveAttendanceSessionCard({
 
     return () => {
       cancelled = true;
+      unsubscribeOutbox();
       window.removeEventListener("online", handleOnline);
     };
   }, [mode, session.sessionId, session.radiusM]);
@@ -576,6 +590,13 @@ export function ActiveAttendanceSessionCard({
             success={resultSuccess}
             failure={resultFailure}
             onClose={() => {
+              const failedId = failedEntryId.current;
+
+              if (failedId) {
+                failedEntryId.current = null;
+                void removeOutboxEntry(failedId);
+              }
+
               setResultSuccess(null);
               setResultFailure(null);
             }}

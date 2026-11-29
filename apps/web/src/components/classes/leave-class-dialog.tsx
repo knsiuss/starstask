@@ -114,8 +114,10 @@ export function LeaveClassDialog({
         <DialogTitle>Keluar dari {className}?</DialogTitle>
         <DialogDescription>
           Data dan riwayat kelas tetap ada, dan kamu masih bisa membaca riwayat
-          setelah keluar. Kamu tidak bisa masuk lagi tanpa undangan baru. Kalau
-          kamu satu-satunya admin, anggota terlama otomatis jadi admin kelas.
+          setelah keluar. Kalau kelas ini terbuka, kamu bisa gabung lagi kapan
+          saja lewat halaman temukan kelas. Kalau kelas ini pakai undangan, kamu
+          perlu undangan baru untuk masuk kembali. Kalau kamu satu-satunya
+          admin, anggota terlama otomatis jadi admin kelas.
         </DialogDescription>
 
         {error ? (

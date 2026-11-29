@@ -27,7 +27,13 @@ import { PendingSyncNote } from "@/components/attendance/pending-sync-note";
 import { describeCheckInFailure } from "@/lib/attendance/check-in-errors";
 import type { StudentAttendanceMeeting } from "@/lib/attendance/meeting-types";
 import type { AttendanceCheckInStatus } from "@/lib/attendance/types";
-import { enqueue, list as listOutbox } from "@/lib/offline/checkin-outbox";
+import {
+  enqueue,
+  isUnresolved,
+  list as listOutbox,
+  remove as removeOutboxEntry,
+  subscribe as subscribeOutbox,
+} from "@/lib/offline/checkin-outbox";
 import {
   describeGeolocationError,
   getCurrentPosition,
@@ -146,6 +152,7 @@ function StudentMeetingCard({
   const [pendingSync, setPendingSync] = React.useState(false);
   const [sessionExpired, setSessionExpired] = React.useState(false);
   const pendingCheckIn = React.useRef(false);
+  const failedEntryId = React.useRef<string | null>(null);
   const router = useRouter();
 
   const identityReady = Boolean(identity.fullName && identity.nim);
@@ -175,6 +182,8 @@ function StudentMeetingCard({
           return;
         }
 
+        failedEntryId.current = latest.status === "failed" ? latest.id : null;
+
         if (latest.status === "sent" && latest.serverStatus) {
           const serverStatus = latest.serverStatus;
 
@@ -202,7 +211,7 @@ function StudentMeetingCard({
           return;
         }
 
-        if (latest.status === "pending_sync" || latest.status === "syncing") {
+        if (isUnresolved(latest)) {
           setPendingSync(true);
           setSessionExpired(latest.lastError === "http_401");
         }
@@ -215,6 +224,13 @@ function StudentMeetingCard({
 
     void reconcileAsync();
 
+    // The provider flushes on its own schedule, so the card must react to the
+    // outbox changing: without this it keeps saying "saved, will sync" after
+    // the entry was already delivered or rejected.
+    const unsubscribeOutbox = subscribeOutbox(() => {
+      void reconcileAsync();
+    });
+
     const handleOnline = () => {
       void reconcileAsync();
     };
@@ -223,6 +239,7 @@ function StudentMeetingCard({
 
     return () => {
       cancelled = true;
+      unsubscribeOutbox();
       window.removeEventListener("online", handleOnline);
     };
   }, [meeting.sessionId, meeting.radiusM]);
@@ -756,6 +773,16 @@ function StudentMeetingCard({
         success={resultSuccess}
         failure={resultFailure}
         onClose={() => {
+          // A failed entry is a one-shot report, not a permanent banner: drop
+          // it once the student has seen it, so the next visit shows the
+          // server's real state instead of the same rejection again.
+          const failedId = failedEntryId.current;
+
+          if (failedId) {
+            failedEntryId.current = null;
+            void removeOutboxEntry(failedId);
+          }
+
           setResultSuccess(null);
           setResultFailure(null);
         }}
