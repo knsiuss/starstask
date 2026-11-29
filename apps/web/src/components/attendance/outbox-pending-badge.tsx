@@ -12,8 +12,19 @@ export type OutboxPendingBadgeProps = {
   className?: string;
 };
 
+/**
+ * Clears the fixed mobile tab bar. The workspace shell reserves 4.75rem for it
+ * (see `(workspace)/layout.tsx`), so the badge sits on that line and grows
+ * upward; from `lg` the tab bar is hidden and the badge returns to the corner.
+ * `max-w` keeps a long "waiting to sync" line wrapping instead of pushing past
+ * the viewport edge on a narrow phone.
+ *
+ * The install prompt uses the same bottom line. It is dismissible and shows
+ * once, so a badge sitting over it is the lesser evil compared with covering
+ * the tab bar; give the prompt its own offset if the two ever need to coexist.
+ */
 const CONTAINER_CLASS =
-  "fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-full border border-warning/30 bg-warning-soft px-4 py-2 text-xs font-medium text-warning shadow-sm";
+  "fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-50 flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-full border border-warning/30 bg-warning-soft px-4 py-2 text-xs font-medium text-warning shadow-sm lg:bottom-4";
 
 const LINK_CLASS =
   "font-semibold underline underline-offset-2 hover:opacity-80";
