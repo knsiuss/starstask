@@ -6771,6 +6771,14 @@ export type Database = {
           submission_count: number;
         }[];
       };
+      get_class_task_counts: {
+        Args: { p_class_ids: string[] };
+        Returns: {
+          class_id: string;
+          public_tasks: number;
+          scoped_tasks: number;
+        }[];
+      };
       get_dashboard_overview: { Args: { p_user_id: string }; Returns: Json };
       get_invitation_preview: { Args: { p_token: string }; Returns: Json };
       get_my_declared_position: {
@@ -6798,6 +6806,18 @@ export type Database = {
       get_workspace_context: {
         Args: Record<PropertyKey, never>;
         Returns: Json;
+      };
+      grade_batch_entry_counts: {
+        Args: { p_batch_ids: string[] };
+        Returns: {
+          batch_id: string;
+          total: number;
+          published: number;
+        }[];
+      };
+      remove_legacy_class_admin: {
+        Args: { p_class_id: string; p_user_id: string };
+        Returns: boolean;
       };
       grant_ketua_kelas: {
         Args: { p_class_id: string; p_source: string; p_user_id: string };

@@ -167,7 +167,7 @@ export async function revokeClassAdmin(
 ): Promise<void> {
   const { data: assignment, error: loadError } = await client
     .from("class_admin_assignments")
-    .select("id, revoked_at")
+    .select("id, revoked_at, user_id")
     .eq("id", input.assignmentId)
     .eq("class_id", input.classId)
     .eq("university_id", input.universityId)
@@ -206,6 +206,26 @@ export async function revokeClassAdmin(
       "Could not revoke the admin assignment",
       updateError.code,
     );
+  }
+
+  // The legacy row still grants authority to anything reading `class_admins`
+  // directly, so revoking has to clear it too.
+  if (assignment.user_id) {
+    const { error: legacyError } = await client.rpc(
+      "remove_legacy_class_admin",
+      { p_class_id: input.classId, p_user_id: assignment.user_id },
+    );
+
+    if (legacyError?.code === GUARD_REJECTION) {
+      throw new LastAdminError();
+    }
+
+    if (legacyError) {
+      throw new DataAccessError(
+        "Could not clear the legacy admin row",
+        legacyError.code,
+      );
+    }
   }
 
   await recordServiceRoleAudit(client, {

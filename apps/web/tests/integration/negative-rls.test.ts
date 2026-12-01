@@ -1,211 +1,175 @@
 import { randomUUID } from "node:crypto";
 
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import {
+  anonymousClient,
+  createTestUser,
+  deleteTenantFixtures,
+  hasEnv,
+  seedMemberships,
+  seedUniversity,
+  serviceClient,
+  suffix,
+  type TestUser,
+} from "./support/harness";
+
 /**
- * Production-Scale Hardening Plan §3 — negative RLS tests (live gate).
+ * Negative RLS gates against a live, disposable stack (storage gates live in
+ * `negative-rls-storage.test.ts`).
  *
- * Requires SUPABASE_TEST_URL, SUPABASE_TEST_ANON_KEY and
- * SUPABASE_TEST_SERVICE_ROLE_KEY pointed at a DISPOSABLE local stack
- * (`supabase start`). The service-role key is used ONLY to seed a throwaway
- * cross-tenant dataset (2 universities / 2 users / 2 classes) and to clean
- * it up. Never run this against production.
- *
- * Covered:
- *  - anon denied (SELECT on tenant tables, privileged RPC EXECUTE)
- *  - cross-university reads denied (memberships owner-only)
- *  - cross-class reads/writes denied (is_class_member-scoped policies)
- *  - storage cross-user write denial (avatars bucket)
- *  - audit_logs append-only (UPDATE/DELETE denied for authenticated)
+ * The service role seeds a two-university dataset and never appears in an
+ * assertion. Each test is a denial: a caller who should not reach a row must
+ * either see nothing or be refused, and a refusal that leaks a row fails here.
  */
-const url = process.env.SUPABASE_TEST_URL ?? "";
-const anonKey = process.env.SUPABASE_TEST_ANON_KEY ?? "";
-const serviceRoleKey = process.env.SUPABASE_TEST_SERVICE_ROLE_KEY ?? "";
+describe.skipIf(!hasEnv)("negative RLS gates", () => {
+  let admin: SupabaseClient;
+  let anon: SupabaseClient;
+  let userA: TestUser;
+  let userB: TestUser;
+  let uniA = "";
+  let uniB = "";
+  let classA = "";
+  let classB = "";
+  let courseId = "";
+  let courseName = "";
 
-const hasEnv = Boolean(url && anonKey && serviceRoleKey);
-const suffix = randomUUID().slice(0, 8);
-const PASSWORD = `test-${randomUUID()}`;
-
-type TestUser = { id: string; client: SupabaseClient };
-
-let admin: SupabaseClient;
-let anon: SupabaseClient;
-let userA: TestUser;
-let userB: TestUser;
-let uniA = "";
-let uniB = "";
-let classA = "";
-let classB = "";
-let courseA = "";
-
-async function createTestUser(label: string): Promise<TestUser> {
-  const email = `starstask-neg-${suffix}-${label}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({
-    email,
-    password: PASSWORD,
-    email_confirm: true,
-    user_metadata: { full_name: `Negative ${label}` },
-  });
-  if (error || !data.user) {
-    throw new Error(`Could not create user ${label}: ${error?.message}`);
-  }
-  const client = createClient(url, anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const { error: signInError } = await client.auth.signInWithPassword({
-    email,
-    password: PASSWORD,
-  });
-  if (signInError) {
-    throw new Error(`Could not sign in ${label}: ${signInError.message}`);
-  }
-  return { id: data.user.id, client };
-}
-
-describe.skipIf(!hasEnv)("Negative RLS gates", () => {
   beforeAll(async () => {
-    admin = createClient(url, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    anon = createClient(url, anonKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    admin = serviceClient();
+    anon = anonymousClient();
+    userA = await createTestUser(admin, "neg-a");
+    userB = await createTestUser(admin, "neg-b");
 
-    userA = await createTestUser("a");
-    userB = await createTestUser("b");
+    uniA = await seedUniversity(admin, "neg-a");
+    uniB = await seedUniversity(admin, "neg-b");
+    await seedMemberships(admin, uniA, [userA]);
+    await seedMemberships(admin, uniB, [userB]);
 
-    // Seed disposable cross-tenant dataset (service_role bypasses RLS).
-    const mkUni = async (slug: string) => {
-      const { data, error } = await admin
-        .from("universities")
-        .insert({ slug, name: `Neg Uni ${slug}`, status: "active" })
-        .select("id")
-        .single();
-      if (error || !data)
-        throw new Error(`seed uni ${slug}: ${error?.message}`);
-      return data.id as string;
-    };
-    uniA = await mkUni(`neg-uni-a-${suffix}`);
-    uniB = await mkUni(`neg-uni-b-${suffix}`);
+    courseName = `Negative Course ${suffix}`;
 
-    const { error: memErr } = await admin
-      .from("university_memberships")
-      .insert([
-        {
-          user_id: userA.id,
-          university_id: uniA,
-          role: "student",
-          status: "active",
-        },
-        {
-          user_id: userB.id,
-          university_id: uniB,
-          role: "student",
-          status: "active",
-        },
-      ]);
-    if (memErr) throw new Error(`seed memberships: ${memErr.message}`);
-
-    const { data: course, error: courseErr } = await admin
+    const { data: course, error: courseError } = await admin
       .from("courses")
-      .insert({ name: `Neg Course ${suffix}`, university_id: uniA })
+      .insert({ name: courseName, university_id: uniA })
       .select("id")
       .single();
-    if (courseErr || !course)
-      throw new Error(`seed course: ${courseErr?.message}`);
-    courseA = course.id as string;
 
-    const mkClass = async (slug: string, universityId: string) => {
-      const { data, error } = await admin
-        .from("classes")
-        .insert({
-          slug,
-          name: `Neg Class ${slug}`,
-          description: "Negative RLS disposable class",
-          course_id: courseA,
-          course_name: `Neg Course ${suffix}`,
-          semester: "1",
-          academic_year: "2025/2026",
-          status: "active",
-          join_policy: "invitation",
-          university_id: universityId,
-        })
-        .select("id")
-        .single();
-      if (error || !data)
-        throw new Error(`seed class ${slug}: ${error?.message}`);
-      return data.id as string;
-    };
-    classA = await mkClass(`neg-class-a-${suffix}`, uniA);
-    classB = await mkClass(`neg-class-b-${suffix}`, uniB);
+    if (courseError || !course) {
+      throw new Error(`Could not seed course: ${courseError?.message}`);
+    }
 
-    const { error: cmErr } = await admin.from("class_members").insert({
+    courseId = course.id as string;
+
+    classA = await seedClass("a", uniA);
+    classB = await seedClass("b", uniB);
+
+    await admin.from("class_members").insert({
       class_id: classA,
       user_id: userA.id,
       joined_via: "invitation",
     });
-    if (cmErr) throw new Error(`seed class_members: ${cmErr.message}`);
-    // userB is class admin of classB only (must be a member first: FK).
-    const { error: cbmErr } = await admin
-      .from("class_members")
-      .insert([
-        { class_id: classB, user_id: userB.id, joined_via: "invitation" },
-      ]);
-    if (cbmErr) throw new Error(`seed class_members B: ${cbmErr.message}`);
-    const { error: caErr } = await admin
-      .from("class_admins")
-      .insert({ class_id: classB, user_id: userB.id });
-    if (caErr) throw new Error(`seed class_admins: ${caErr.message}`);
+
+    // userB is a class admin of classB only, and the admin row needs the
+    // membership row first.
+    await admin.from("class_members").insert({
+      class_id: classB,
+      user_id: userB.id,
+      joined_via: "invitation",
+    });
+    await admin.from("class_admins").insert({
+      class_id: classB,
+      user_id: userB.id,
+    });
   });
+
+  async function seedClass(
+    label: string,
+    universityId: string,
+  ): Promise<string> {
+    const { data, error } = await admin
+      .from("classes")
+      .insert({
+        slug: `negative-class-${label}-${suffix}`,
+        name: `Negative Class ${label} ${suffix}`,
+        description: "A disposable class used to verify the negative gates.",
+        course_id: courseId,
+        course_name: courseName,
+        semester: "1",
+        academic_year: "2025/2026",
+        status: "active",
+        join_policy: "invitation",
+        university_id: universityId,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      throw new Error(`Could not seed class ${label}: ${error?.message}`);
+    }
+
+    return data.id as string;
+  }
 
   afterAll(async () => {
-    if (!hasEnv) return;
-    // Best-effort cleanup of the disposable dataset (local stack only).
-    await admin.from("class_admins").delete().eq("class_id", classB);
-    await admin.from("class_members").delete().in("class_id", [classA, classB]);
-    await admin.from("classes").delete().in("id", [classA, classB]);
-    await admin.from("courses").delete().eq("id", courseA);
-    await admin
-      .from("university_memberships")
-      .delete()
-      .in("user_id", [userA.id, userB.id]);
-    await admin.from("universities").delete().in("id", [uniA, uniB]);
-    await admin.auth.admin.deleteUser(userA.id);
-    await admin.auth.admin.deleteUser(userB.id);
+    await deleteTenantFixtures(admin, {
+      courseNames: [courseName],
+      universityIds: [uniA, uniB],
+      users: [userA, userB],
+    });
   });
 
-  it("anon is denied tenant-table reads (0 rows or fail-closed error, never a row leak)", async () => {
-    const { data, error } = await anon
+  it("lets anon read the public class directory and nothing else", async () => {
+    const directory = await anon.from("classes").select("id").eq("id", classA);
+
+    expect(directory.error).toBeNull();
+    expect(directory.data).toEqual([{ id: classA }]);
+
+    // The public grant stops at the public columns.
+    const joinPolicy = await anon
       .from("classes")
-      .select("id")
+      .select("join_policy")
       .eq("id", classA);
-    // Hardening §3 invariant: anon sees zero tenant rows. After the 20261119
-    // grant revocation a SELECT can fail closed with 42501 (policy predicate
-    // can_manage_class is no longer anon-EXECUTE-able) — that is also a
-    // denial, so accept either shape and assert no rows ever leak.
-    expect(data ?? []).toHaveLength(0);
-    expect(error === null || error.code === "42501").toBe(true);
+
+    expect(joinPolicy.error?.code).toBe("42501");
+    expect(joinPolicy.data).toBeNull();
+
+    for (const table of [
+      "class_members",
+      "class_applications",
+      "assignments",
+      "audit_logs",
+      "leave_requests",
+      "notification_events",
+      "course_comments",
+      "native_push_tokens",
+      "assignment_reports",
+      "assignment_revisions",
+      "class_member_courses",
+      "leave_lecturer_outcomes",
+    ]) {
+      const denied = await anon.from(table).select("*").limit(1);
+
+      expect(denied.error?.code, `anon must be refused on ${table}`).toBe(
+        "42501",
+      );
+      expect(denied.data, `anon must not read rows of ${table}`).toBeNull();
+    }
   });
 
-  it("anon cannot EXECUTE privileged RPCs (grant revoked in 20261119)", async () => {
+  it("anon cannot EXECUTE privileged RPCs", async () => {
     const { error } = await anon.rpc("review_class_assignment", {
       p_assignment_id: randomUUID(),
       p_decision: "approved",
       p_note: "must be denied",
     });
+
     expect(error).not.toBeNull();
   });
 
   it("cross-class / cross-university reads are denied", async () => {
-    // userA is a member of classA only.
-    //
-    // NOTE (measured 2026-11-05): the `classes` table intentionally exposes
-    // ALL `status = 'active'` rows to any authenticated user (public class
-    // discovery policy: `status='active' OR is_class_member(id) OR
-    // can_manage_class(id)`). So classA/classB basic rows are NOT a tenant
-    // boundary — the isolation boundary is tenant-scoped content
-    // (announcements, memberships, assignments) plus is_class_member().
+    // Both classes are active, so the public directory shows them to any
+    // signed-in user on purpose. The tenant boundary is class content and the
+    // membership predicate, not the discovery row.
     const { data: asA } = await userA.client
       .from("classes")
       .select("id")
@@ -217,7 +181,6 @@ describe.skipIf(!hasEnv)("Negative RLS gates", () => {
     });
     expect(memberCheck).toBe(false);
 
-    // Tenant-scoped content of the other class/university must not leak.
     const { data: leakedAnnouncements } = await userA.client
       .from("announcements")
       .select("id")
@@ -245,34 +208,7 @@ describe.skipIf(!hasEnv)("Negative RLS gates", () => {
     expect(error).not.toBeNull();
   });
 
-  it("storage: cross-user avatar write/delete is denied", async () => {
-    // Seed an avatar object under userB's folder via service_role.
-    const path = `${userB.id}/avatar.png`;
-    const { error: upErr } = await admin.storage
-      .from("avatars")
-      .upload(path, new Blob(["neg"], { type: "image/png" }), {
-        upsert: true,
-      });
-    if (upErr) throw new Error(`seed avatar: ${upErr.message}`);
-
-    const { error: delErr } = await userA.client.storage
-      .from("avatars")
-      .remove([path]);
-    // RLS on DELETE is owner-only -> denied or silently no-op. Fail loudly
-    // only if the object was actually removed.
-    const { data: remaining } = await admin.storage
-      .from("avatars")
-      .list(userB.id, { limit: 10 });
-    if (delErr) {
-      expect(delErr).not.toBeNull();
-    }
-    expect((remaining ?? []).some((o) => o.name === "avatar.png")).toBe(true);
-
-    await admin.storage.from("avatars").remove([path]);
-  });
-
   it("cross-university writes are denied", async () => {
-    // userA belongs to uniA only: writing a row scoped to uniB must fail.
     const { error } = await userA.client.from("announcements").insert({
       class_id: classA,
       university_id: uniB,
@@ -285,8 +221,6 @@ describe.skipIf(!hasEnv)("Negative RLS gates", () => {
   });
 
   it("unauthorized class admin cannot act on another class", async () => {
-    // userB is class admin of classB only (seeded below via service_role);
-    // a write scoped to classA must be denied for them.
     const { error } = await userB.client.from("announcements").insert({
       class_id: classA,
       university_id: uniA,
@@ -300,11 +234,11 @@ describe.skipIf(!hasEnv)("Negative RLS gates", () => {
 
   it("authenticated non-admin cannot create classes", async () => {
     const { error } = await userA.client.from("classes").insert({
-      slug: `neg-evil-${suffix}`,
+      slug: `negative-evil-${suffix}`,
       name: "Negative Evil Class",
       description: "must be denied",
-      course_id: courseA,
-      course_name: `Neg Course ${suffix}`,
+      course_id: courseId,
+      course_name: courseName,
       semester: "1",
       academic_year: "2025/2026",
       status: "active",
@@ -314,33 +248,19 @@ describe.skipIf(!hasEnv)("Negative RLS gates", () => {
     expect(error).not.toBeNull();
   });
 
-  it("storage: signed URLs for another user's object are denied (private bucket)", async () => {
-    // avatars is a PUBLIC bucket (intentional: SELECT to anon/authenticated),
-    // so signed URLs there are not a policy boundary. Private buckets
-    // (verification-evidence) use owner-scoped SELECT: cross-user signed-URL
-    // creation must be denied.
-    const path = `${userB.id}/signed.png`;
-    const { error: upErr } = await admin.storage
-      .from("verification-evidence")
-      .upload(path, new Blob(["signed"], { type: "image/png" }), {
-        upsert: true,
-      });
-    if (upErr) throw new Error(`seed evidence: ${upErr.message}`);
-
-    const { error: urlErr } = await userA.client.storage
-      .from("verification-evidence")
-      .createSignedUrl(path, 60);
-    expect(urlErr).not.toBeNull();
-
-    await admin.storage.from("verification-evidence").remove([path]);
-  });
-
-  it("audit_logs are append-only for authenticated (no UPDATE/DELETE)", async () => {
-    const { error: updErr } = await userA.client
+  it("audit_logs are append-only for authenticated", async () => {
+    const update = await userA.client
       .from("audit_logs")
       .update({ action: "tampered" })
       .eq("id", randomUUID());
-    // No UPDATE policy/grant: must fail (RLS or privilege error).
-    expect(updErr).not.toBeNull();
+
+    expect(update.error).not.toBeNull();
+
+    const remove = await userA.client
+      .from("audit_logs")
+      .delete()
+      .eq("id", randomUUID());
+
+    expect(remove.error).not.toBeNull();
   });
 });

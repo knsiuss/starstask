@@ -5734,6 +5734,26 @@ export interface Database {
         Args: { p_class_id: string; p_subject_id: string };
         Returns: boolean;
       };
+      remove_legacy_class_admin: {
+        Args: { p_class_id: string; p_user_id: string };
+        Returns: boolean;
+      };
+      grade_batch_entry_counts: {
+        Args: { p_batch_ids: string[] };
+        Returns: {
+          batch_id: string;
+          total: number;
+          published: number;
+        }[];
+      };
+      get_class_task_counts: {
+        Args: { p_class_ids: string[] };
+        Returns: {
+          class_id: string;
+          scoped_tasks: number;
+          public_tasks: number;
+        }[];
+      };
       apply_for_class: {
         Args: {
           p_proposed_slug: string;

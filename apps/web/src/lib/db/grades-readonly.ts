@@ -44,27 +44,29 @@ export async function listGradeBatchesForClass(
     return [];
   }
 
-  const { data: entryRows, error: entryError } = await supabase
-    .from("grade_entries")
-    .select("batch_id, published")
-    .in(
-      "batch_id",
-      batches.map((row) => row.id),
-    );
+  /*
+   * Counts come from a definer function that returns two aggregates per batch
+   * and follows `manage_grades`, so the page costs one round trip instead of a
+   * row fetch, and a lecturer who revokes the permission takes the counts away
+   * with the scores.
+   */
+  const batchIds = batches.map((row) => row.id);
+  const { data: countRows, error: countError } = await supabase.rpc(
+    "grade_batch_entry_counts",
+    { p_batch_ids: batchIds },
+  );
 
-  if (entryError) {
-    throw new DataAccessError("Could not count grade entries", entryError.code);
+  if (countError) {
+    throw new DataAccessError("Could not count grade entries", countError.code);
   }
 
   const totals = new Map<string, { total: number; published: number }>();
 
-  for (const row of entryRows ?? []) {
-    const bucket = totals.get(row.batch_id) ?? { total: 0, published: 0 };
-    bucket.total += 1;
-    if (row.published) {
-      bucket.published += 1;
-    }
-    totals.set(row.batch_id, bucket);
+  for (const row of countRows ?? []) {
+    totals.set(row.batch_id, {
+      total: row.total ?? 0,
+      published: row.published ?? 0,
+    });
   }
 
   return batches.map((row) => ({

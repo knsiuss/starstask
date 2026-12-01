@@ -64,6 +64,27 @@ These decisions are deliberate and must not be reversed by a UI change alone:
 repeated on the server and inside `SECURITY DEFINER` database functions; the UI
 hides controls but that is not the security boundary.
 
+### 2.1 Representative access to academic records
+
+The first student to join a class receives the representative role (`ketua`)
+with `manage_attendance`, `manage_announcements`, `manage_assignments`,
+`manage_grades`, and `manage_leave_review`. It never receives `manage_admins`.
+
+Academic reads follow those permissions rather than the admin flag:
+
+| Row                                                                   | Read requires       |
+| --------------------------------------------------------------------- | ------------------- |
+| `grade_batches`, `grade_entries`, `grade_history`                     | `manage_grades`     |
+| `attendance_meetings`, `attendance_records`, `attendance_corrections` | `manage_attendance` |
+
+The default is **shown**: a representative can read and enter grades and
+attendance, which is what the class needs in practice. A lecturer narrows this
+from the class admin screen by revoking `manage_grades` or `manage_attendance`
+on the representative's assignment; revoking one hides exactly those rows and
+leaves the other surface working. University staff and platform admins always
+read, and a plain class member never reads a classmate's score or attendance.
+Enforced by `20270215000000_academic_read_follows_permission.sql`.
+
 ## 3. Class application workflow
 
 An application records:
@@ -549,10 +570,13 @@ What is verified in this repository:
   validation rules.
 - An opt-in integration suite describes and asserts the expected RLS behaviour. It is
   skipped unless `SUPABASE_TEST_*` is configured.
-- All 43 migrations and the seed apply from an empty local Supabase database, and the
-  three integration suites (`rls.test.ts`, `class-workflow.test.ts`,
-  `authorization-matrix.test.ts`; 85 tests) pass against a freshly reset local instance.
-  The CI `integration` job runs the same sequence.
+- All migrations and the seed apply from an empty local Supabase database, and the
+  integration suites pass against a freshly reset local instance. The three original
+  suites (`rls.test.ts`, `class-workflow.test.ts`, `authorization-matrix.test.ts`) were
+  split by domain into `class-*.test.ts`, `authz-*.test.ts`, `rls-*.test.ts`,
+  `tenant-isolation-*.test.ts`, `negative-rls*.test.ts`, and `anon-public-read.test.ts`
+  so no file carries more than one responsibility. The CI `integration` job runs the same
+  sequence.
 
 What is **not** verified:
 
