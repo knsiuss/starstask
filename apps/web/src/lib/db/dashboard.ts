@@ -1,6 +1,5 @@
 import "server-only";
 
-import type { MemberAssignmentsQuery } from "@starstask/contracts";
 import {
   LEAVE_REASON_LABELS,
   LEAVE_STATUS_LABELS,
@@ -21,6 +20,7 @@ import {
 } from "@/lib/cache/redis-cache";
 import { DataAccessError, type PaginatedResult } from "@/lib/db/assignments";
 import { loadCompletionIds } from "@/lib/db/assignment-completions";
+import { loadClassTaskCounts } from "@/lib/db/class-task-counts";
 import { listMyClasses, loadProfiles } from "@/lib/db/classes";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { AssignmentListItem } from "@/types/database";
@@ -36,10 +36,6 @@ export type DashboardClass = {
   is_admin: boolean;
   subject_count: number;
   admin_name: string | null;
-};
-
-export type MemberAssignmentList = PaginatedResult<AssignmentListItem> & {
-  activeClassCount: number;
 };
 
 export type DashboardTask = {
@@ -221,8 +217,9 @@ async function loadDashboardOverview(
       .eq("status", "published")
       .in("course_id", allCourseIds);
 
-  const countPublicForClass = (classItem: (typeof activeClasses)[number]) => {
-    const ids = [...(courseIdsByClass.get(classItem.id) ?? [])];
+  /** Public catalog tasks of one class's subjects (zero when it has none). */
+  const countPublicForClass = (classId: string) => {
+    const ids = [...(courseIdsByClass.get(classId) ?? [])];
 
     if (ids.length === 0) {
       return Promise.resolve({ count: 0, error: null });
@@ -235,28 +232,6 @@ async function loadDashboardOverview(
       .is("subject_id", null)
       .eq("status", "published")
       .in("course_id", ids);
-  };
-
-  /** Tasks the caller can actually see in a class (published only). */
-  const countVisibleTasks = async (
-    classItem: (typeof activeClasses)[number],
-  ): Promise<{ count: number | null; error: { code?: string } | null }> => {
-    const scoped = await countPublishedTasks([classItem.id]);
-
-    if (scoped.error) {
-      return { count: null, error: scoped.error };
-    }
-
-    const publicCount = await countPublicForClass(classItem);
-
-    if (publicCount.error) {
-      return { count: null, error: publicCount.error };
-    }
-
-    return {
-      count: (scoped.count ?? 0) + (publicCount.count ?? 0),
-      error: null,
-    };
   };
 
   const pastDeadlineIds = () =>
@@ -395,36 +370,33 @@ async function loadDashboardOverview(
     }
   }
 
-  // PostgREST exposes no grouped count, and a dedicated RPC would require a
-  // migration the live project does not have yet. One bounded count per active
-  // class stays correct and uses `head: true`, so no rows cross the wire.
-  const classCountResults = await Promise.all(
-    activeClasses.map((classItem) => countVisibleTasks(classItem)),
-  );
+  // One grouped roundtrip for every class instead of two head counts each;
+  // the per-class queries stay as the fallback inside loadClassTaskCounts.
+  const taskCountByClass = await loadClassTaskCounts({
+    classIds,
+    fetchRows: async (requestedClassIds) => {
+      const { data, error } = await supabase.rpc("get_class_task_counts", {
+        p_class_ids: requestedClassIds,
+      });
 
-  const classes: DashboardClass[] = activeClasses.map((classItem, index) => {
-    const result = classCountResults[index];
-
-    if (result?.error) {
-      throw new DataAccessError(
-        "Could not count class tasks",
-        result.error.code,
-      );
-    }
-
-    return {
-      id: classItem.id,
-      slug: classItem.slug,
-      name: classItem.name,
-      course_name: classItem.course_name,
-      semester: classItem.semester,
-      academic_year: classItem.academic_year,
-      task_count: result?.count ?? 0,
-      is_admin: classItem.is_admin,
-      subject_count: classItem.subject_count ?? 0,
-      admin_name: classItem.admin_name ?? null,
-    };
+      return { data: (data ?? null) as unknown[] | null, error };
+    },
+    countScoped: (classId) => countPublishedTasks([classId]),
+    countCatalog: (classId) => countPublicForClass(classId),
   });
+
+  const classes: DashboardClass[] = activeClasses.map((classItem) => ({
+    id: classItem.id,
+    slug: classItem.slug,
+    name: classItem.name,
+    course_name: classItem.course_name,
+    semester: classItem.semester,
+    academic_year: classItem.academic_year,
+    task_count: taskCountByClass.get(classItem.id) ?? 0,
+    is_admin: classItem.is_admin,
+    subject_count: classItem.subject_count ?? 0,
+    admin_name: classItem.admin_name ?? null,
+  }));
 
   const totalTasks = totalTasksResult.count ?? 0;
 
@@ -476,95 +448,6 @@ async function loadDashboardOverview(
     timeZone,
     nowIso,
   };
-}
-
-const PRIORITY_TASK_LIMIT = 5;
-const PRIORITY_OVERDUE_LIMIT = 2;
-
-export type DashboardPriorityTask = {
-  id: string;
-  title: string;
-  deadline: string;
-  className: string;
-};
-
-/**
- * The caller's most urgent tasks: overdue work first, then the closest
- * upcoming deadlines. Only published assignments from the caller's active
- * classes are read; submission rows and other students' data are never part of
- * this query.
- */
-export async function listPriorityTasks(
-  userId: string,
-  now: Date = new Date(),
-): Promise<DashboardPriorityTask[]> {
-  const memberships = await listMyClasses(userId);
-  const classIds = memberships
-    .filter((classItem) => classItem.status === "active")
-    .map((classItem) => classItem.id);
-
-  if (classIds.length === 0) {
-    return [];
-  }
-
-  const supabase = await createSupabaseServerClient();
-  const nowIso = now.toISOString();
-  const columns =
-    "id, title, deadline, classes!assignments_class_id_fkey ( name )";
-
-  const [overdueResult, upcomingResult] = await Promise.all([
-    supabase
-      .from("assignments")
-      .select(columns)
-      .in("class_id", classIds)
-      .eq("status", "published")
-      .not("deadline", "is", null)
-      .lt("deadline", nowIso)
-      .order("deadline", { ascending: true })
-      .limit(PRIORITY_TASK_LIMIT),
-    supabase
-      .from("assignments")
-      .select(columns)
-      .in("class_id", classIds)
-      .eq("status", "published")
-      .not("deadline", "is", null)
-      .gte("deadline", nowIso)
-      .order("deadline", { ascending: true })
-      .limit(PRIORITY_TASK_LIMIT),
-  ]);
-
-  const failures = [
-    { result: overdueResult, message: "Could not load overdue tasks" },
-    { result: upcomingResult, message: "Could not load upcoming tasks" },
-  ];
-
-  for (const failure of failures) {
-    if (failure.result.error) {
-      throw new DataAccessError(failure.message, failure.result.error.code);
-    }
-  }
-
-  const rows = [
-    ...(overdueResult.data ?? []).slice(0, PRIORITY_OVERDUE_LIMIT),
-    ...(upcomingResult.data ?? []),
-  ];
-
-  return rows
-    .flatMap((row) => {
-      if (!row.deadline || !row.classes) {
-        return [];
-      }
-
-      return [
-        {
-          id: row.id,
-          title: row.title,
-          deadline: row.deadline,
-          className: row.classes.name,
-        },
-      ];
-    })
-    .slice(0, PRIORITY_TASK_LIMIT);
 }
 
 export type NextScheduleItem = {
@@ -706,113 +589,6 @@ export async function getNextSchedule(
   candidates.sort((a, b) => a.at.localeCompare(b.at));
 
   return candidates[0] ?? null;
-}
-
-/**
- * Published assignments across every active class the caller belongs to.
- * Class memberships are read first, so the query can never widen beyond the
- * caller's own classes even before row-level security is applied.
- */
-export async function listMemberPublishedAssignments(
-  userId: string,
-  query: MemberAssignmentsQuery,
-): Promise<MemberAssignmentList> {
-  const memberships = await listMyClasses(userId);
-  const classIds = memberships
-    .filter((classItem) => classItem.status === "active")
-    .map((classItem) => classItem.id);
-  const offset = (query.page - 1) * query.pageSize;
-
-  if (classIds.length === 0) {
-    return {
-      items: [],
-      total: 0,
-      page: query.page,
-      pageSize: query.pageSize,
-      totalPages: 1,
-      activeClassCount: 0,
-    };
-  }
-
-  const supabase = await createSupabaseServerClient();
-  const dueSoonWindow = getDueSoonWindow();
-  const dueSoonStartIso = dueSoonWindow.start.toISOString();
-  const dueSoonEndIso = dueSoonWindow.end.toISOString();
-
-  let request = supabase
-    .from("assignments")
-    .select(
-      "id, title, description, course_id, class_id, user_id, lecturer_name, semester, academic_year, assignment_type, content_type, source_label, drive_url, deadline, tags, created_at, updated_at, courses!assignments_course_id_fkey ( name, code ), assignment_attachments ( id )",
-      { count: "exact" },
-    )
-    .in("class_id", classIds)
-    .eq("status", "published");
-
-  if (query.due === "soon") {
-    request = request
-      .gte("deadline", dueSoonStartIso)
-      .lt("deadline", dueSoonEndIso);
-  } else if (query.due === "overdue") {
-    request = request.lt("deadline", dueSoonStartIso);
-  }
-
-  const { data, error, count } = await request
-    .order("published_at", { ascending: false, nullsFirst: false })
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .range(offset, offset + query.pageSize - 1);
-
-  if (error) {
-    throw new DataAccessError("Could not load your class tasks", error.code);
-  }
-
-  const rows = data ?? [];
-  const profiles = await loadProfiles(rows.map((row) => row.user_id));
-  const total = count ?? 0;
-
-  // Personal completion marks are read in one extra query so the list stays a
-  // single page of assignments. A missing row simply means "not marked".
-  const completedIds = await loadCompletionIds(
-    userId,
-    rows.map((row) => row.id),
-  );
-
-  return {
-    items: rows.map((row) => {
-      const profile = profiles.get(row.user_id);
-
-      return {
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        course_id: row.course_id,
-        class_id: row.class_id,
-        course_name: row.courses?.name ?? "Unknown course",
-        course_code: row.courses?.code ?? null,
-        lecturer_name: row.lecturer_name,
-        semester: row.semester,
-        academic_year: row.academic_year,
-        assignment_type: row.assignment_type,
-        content_type: row.content_type,
-        source_label: row.source_label,
-        drive_url: row.drive_url,
-        completed: completedIds.has(row.id),
-        deadline: row.deadline,
-        tags: row.tags ?? [],
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-        author_display_name: profile?.display_name ?? "StarsTask member",
-        author_avatar_url: profile?.avatar_url ?? null,
-        attachment_count: row.assignment_attachments.length,
-        total_count: total,
-      };
-    }),
-    total,
-    page: query.page,
-    pageSize: query.pageSize,
-    totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
-    activeClassCount: classIds.length,
-  };
 }
 
 export type DashboardPendingInvitation = {

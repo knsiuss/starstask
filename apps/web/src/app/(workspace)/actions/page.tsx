@@ -39,34 +39,27 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { TabStrip } from "@/components/ui/tab-strip";
+import {
+  loadActionCenterData,
+  parseActionCenterFilters,
+} from "@/app/(workspace)/actions/action-center-data";
 import { getSessionUser } from "@/lib/auth/session";
 import {
   type ActionCenterRow,
   type ActionCenterTotals,
   type ActionCounts,
 } from "@/lib/classes/action-center";
+import type { WorkspaceRequest } from "@/lib/db/assignment-workspace";
 import { getClassActionCenter } from "@/lib/db/class-actions";
+import { getClassRole } from "@/lib/db/classes";
 import {
-  getWorkspaceScope,
-  listManagedRequests,
-  type WorkspaceRequest,
-} from "@/lib/db/assignment-workspace";
-import {
-  countRevisionLeaveRequests,
   enrichAffectedSessions,
   getLeaveRequestById,
   listAffectedSessions,
   listLeaveHistory,
-  listManagedLeaveRequests,
   type LeaveRequestSummary,
 } from "@/lib/db/leave";
 import { getEvidenceViews } from "@/features/leave/evidence-service";
-import { listClassAttendanceMeetings } from "@/lib/db/attendance-meetings";
-import {
-  getClassRole,
-  listClassMembers,
-  listClassSubjects,
-} from "@/lib/db/classes";
 import { isSupabaseConfigured } from "@/lib/env/public";
 import { buildLoginPath } from "@/lib/security/redirect";
 import { cn } from "@/lib/utils/cn";
@@ -83,14 +76,6 @@ export const metadata: Metadata = {
 };
 
 export const dynamic = "force-dynamic";
-
-const TAB_VALUES = [
-  "overview",
-  "assignments",
-  "absences",
-  "attendance",
-] as const;
-type ActionTab = (typeof TAB_VALUES)[number];
 
 /**
  * Charcoal + sage dark palette, scoped to this page. Light mode keeps the
@@ -329,14 +314,6 @@ type PageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
-function getParam(
-  params: Record<string, string | string[] | undefined>,
-  key: string,
-): string | undefined {
-  const value = params[key];
-  return Array.isArray(value) ? value[0] : value;
-}
-
 export default async function ActionCenterPage({ searchParams }: PageProps) {
   if (!isSupabaseConfigured()) {
     return (
@@ -362,23 +339,41 @@ export default async function ActionCenterPage({ searchParams }: PageProps) {
   }
 
   const rawParams = await searchParams;
-  const tabParam = getParam(rawParams, "tab");
-  const tab: ActionTab = (TAB_VALUES as readonly string[]).includes(
-    tabParam ?? "",
-  )
-    ? (tabParam as ActionTab)
-    : "overview";
+  const filters = parseActionCenterFilters(rawParams);
+  const { tab, absence: absenceValues, assignment: assignmentValues } = filters;
 
-  const [center, scope] = await Promise.all([
-    getClassActionCenter(session.user.id).catch(() => null),
-    getWorkspaceScope(session.user.id).catch(() => null),
-  ]);
-
-  const managedClassIds = scope?.managedClassIds ?? [];
-  const [managedRequests, revisionLeaveCount] = await Promise.all([
-    scope ? listManagedRequests(scope).catch(() => []) : Promise.resolve([]),
-    countRevisionLeaveRequests(managedClassIds).catch(() => 0),
-  ]);
+  // Two dependent stages, then one parallel batch: the tab queries need the
+  // managed class ids, but they do not need each other. The absence detail
+  // chain joins the same batch through the extra loader.
+  const data = await loadActionCenterData(
+    session.user.id,
+    filters,
+    (managedClassIds) =>
+      tab === "absences"
+        ? loadAbsenceDetail(
+            filters.requestParam,
+            session.user.id,
+            managedClassIds,
+          )
+        : Promise.resolve(null),
+  );
+  const {
+    center,
+    managedRequests,
+    revisionLeaveCount,
+    managedOptions,
+    selectedClass,
+    sidebarRow,
+    sidebarMembers,
+    sidebarMeetings,
+    absences,
+    recentAbsences,
+    attendanceCourses,
+    classOptions,
+    absenceCourses,
+    assignmentCourses,
+  } = data;
+  const absenceDetail = data.extra;
 
   const pendingAssignments = center?.totals.pendingSubmissions ?? 0;
   const pendingAbsences = center?.totals.pendingLeave ?? 0;
@@ -411,141 +406,11 @@ export default async function ActionCenterPage({ searchParams }: PageProps) {
     },
   ];
 
-  // Class selection shared by the Overview sidebar and the Attendance tab.
-  // Unknown or unmanaged ids fall back to the first managed class. Semester
-  // metadata comes from the action-center rows, which carry it.
-  const classParam = getParam(rawParams, "class");
-  const scopeById = new Map(
-    (scope?.classes ?? []).map((item) => [item.id, item]),
-  );
-  const managedOptions = (center?.rows ?? []).map((row) => ({
-    id: row.classId,
-    slug: row.classSlug,
-    name: row.className,
-    code: scopeById.get(row.classId)?.class_code ?? null,
-    semester: row.semester,
-    academicYear: row.academicYear,
-  }));
-  const selectedClass =
-    managedOptions.find((item) => item.id === classParam) ??
-    managedOptions[0] ??
-    null;
-
-  const sidebarRow = selectedClass
-    ? (center?.rows.find((row) => row.classId === selectedClass.id) ?? null)
-    : null;
-  const sidebarMembers =
-    selectedClass && (tab === "overview" || tab === "attendance")
-      ? await listClassMembers(selectedClass.id).catch(() => [])
-      : [];
-  const sidebarMeetings =
-    selectedClass && (tab === "overview" || tab === "attendance")
-      ? await listClassAttendanceMeetings(selectedClass.id).catch(() => [])
-      : [];
-
-  // Absence tab data (only when needed, to keep other tabs light).
-  const absenceValues = {
-    q: getParam(rawParams, "q"),
-    class: getParam(rawParams, "class"),
-    course: getParam(rawParams, "course"),
-    status: getParam(rawParams, "status"),
-    from: getParam(rawParams, "from"),
-    to: getParam(rawParams, "to"),
-    sort: getParam(rawParams, "sort") ?? "newest",
-  };
-  const absencePage = Math.max(
-    1,
-    Number.parseInt(getParam(rawParams, "page") ?? "1", 10) || 1,
-  );
-  const requestParam = getParam(rawParams, "request");
-
-  const absences =
-    tab === "absences" && !requestParam
-      ? await listManagedLeaveRequests(managedClassIds, {
-          classId:
-            absenceValues.class && absenceValues.class !== "all"
-              ? absenceValues.class
-              : undefined,
-          subjectId:
-            absenceValues.course && absenceValues.course !== "all"
-              ? absenceValues.course
-              : undefined,
-          status:
-            (absenceValues.status as
-              | "submitted"
-              | "approved"
-              | "rejected"
-              | "revision_requested"
-              | "forwarded"
-              | "cancelled"
-              | "all"
-              | undefined) ?? "all",
-          from: absenceValues.from,
-          to: absenceValues.to,
-          search: absenceValues.q,
-          sort:
-            absenceValues.sort === "oldest" || absenceValues.sort === "upcoming"
-              ? absenceValues.sort
-              : "newest",
-          page: absencePage,
-          pageSize: 20,
-        }).catch(() => null)
-      : null;
-
-  const absenceDetail = await loadAbsenceDetail(
-    tab === "absences" ? requestParam : undefined,
-    session.user.id,
-    managedClassIds,
-  );
-
-  const classOptions = (scope?.classes ?? [])
-    .filter((item) => item.is_admin)
-    .map((item) => ({ id: item.id, name: item.name, code: item.class_code }));
-
-  // Courses for the picked class drive both course filters (absence + assignment).
-  const absenceCourses =
-    absenceValues.class && absenceValues.class !== "all"
-      ? (scopeById.get(absenceValues.class)?.subjects ?? [])
-      : [];
-
-  // Assignment tab filters (GET form; filtering happens over the fetched queue).
-  const assignmentValues = {
-    q: getParam(rawParams, "aq"),
-    class: getParam(rawParams, "aclass"),
-    course: getParam(rawParams, "acourse"),
-    status: getParam(rawParams, "astatus") ?? "all",
-  };
-
   // Overview recent requests: latest across both queues, same rows the tabs render.
-  const recentAbsences =
-    tab === "overview"
-      ? await listManagedLeaveRequests(managedClassIds, {
-          sort: "newest",
-          page: 1,
-          pageSize: 20,
-        }).catch(() => null)
-      : null;
-
   const recentItems =
     tab === "overview"
       ? buildRecentItems(managedRequests, recentAbsences?.items ?? [])
       : [];
-
-  // Attendance tab data for the selected class only.
-  const attendanceSubjects = selectedClass
-    ? await listClassSubjects(selectedClass.id).catch(() => [])
-    : [];
-  const attendanceCourses = selectedClass
-    ? attendanceSubjects.map((subject) => ({
-        id: subject.id,
-        name: subject.name,
-        code: subject.code,
-        lecturerName: subject.lecturer_name,
-        meetings: sidebarMeetings.filter(
-          (meeting) => meeting.subjectId === subject.id,
-        ),
-      }))
-    : [];
 
   const leaderActions =
     managedOptions.length > 0 ? (
@@ -662,11 +527,7 @@ export default async function ActionCenterPage({ searchParams }: PageProps) {
           requests={managedRequests}
           values={assignmentValues}
           classes={classOptions}
-          courses={
-            assignmentValues.class && assignmentValues.class !== "all"
-              ? (scopeById.get(assignmentValues.class)?.subjects ?? [])
-              : []
-          }
+          courses={assignmentCourses}
         />
       ) : tab === "attendance" ? (
         <AttendanceTab
@@ -1196,7 +1057,12 @@ function AssignmentsTab({
           value="assignments"
         />
         <div className="min-w-0 sm:col-span-2 lg:col-span-1">
-          <Label htmlFor="assignment-q" className="dark:text-[#aaa69e]">Search</Label>
+          <Label
+            htmlFor="assignment-q"
+            className="dark:text-[#aaa69e]"
+          >
+            Search
+          </Label>
           <Input
             id="assignment-q"
             name="aq"
@@ -1207,7 +1073,12 @@ function AssignmentsTab({
           />
         </div>
         <div className="min-w-0">
-          <Label htmlFor="assignment-class" className="dark:text-[#aaa69e]">Class</Label>
+          <Label
+            htmlFor="assignment-class"
+            className="dark:text-[#aaa69e]"
+          >
+            Class
+          </Label>
           <Select
             id="assignment-class"
             name="aclass"
@@ -1226,7 +1097,12 @@ function AssignmentsTab({
           </Select>
         </div>
         <div className="min-w-0">
-          <Label htmlFor="assignment-course" className="dark:text-[#aaa69e]">Course</Label>
+          <Label
+            htmlFor="assignment-course"
+            className="dark:text-[#aaa69e]"
+          >
+            Course
+          </Label>
           <Select
             id="assignment-course"
             name="acourse"
@@ -1246,7 +1122,12 @@ function AssignmentsTab({
           </Select>
         </div>
         <div className="min-w-0">
-          <Label htmlFor="assignment-status" className="dark:text-[#aaa69e]">Status</Label>
+          <Label
+            htmlFor="assignment-status"
+            className="dark:text-[#aaa69e]"
+          >
+            Status
+          </Label>
           <Select
             id="assignment-status"
             name="astatus"

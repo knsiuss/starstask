@@ -26,6 +26,7 @@ import {
 } from "@/lib/integrations/google/token-crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { mapWithConcurrency } from "@/lib/utils/map-with-concurrency";
 import type { CalendarMappingStatusRow } from "@/types/database";
 
 export type CalendarConnectionSummary = {
@@ -690,6 +691,9 @@ export async function syncSessionForUser(
   }
 }
 
+/** Syncs processed at once: token refresh plus Google API latency per item. */
+const CALENDAR_SYNC_CONCURRENCY = 8;
+
 export type CalendarSyncBatchSummary = {
   candidates: number;
   synced: number;
@@ -732,14 +736,24 @@ export async function processDueCalendarSyncs(
     throw new Error("Could not load calendar sync queue");
   }
 
-  summary.candidates = data?.length ?? 0;
+  const rows = data ?? [];
+  summary.candidates = rows.length;
 
-  for (const row of data ?? []) {
-    const result = await syncSessionForUser(row.user_id, row.session_id);
+  // Bounded concurrency: each sync is a token refresh plus Google API calls, so
+  // a serial loop multiplied external latency by the queue length. One failing
+  // session is counted as failed instead of aborting the rest of the batch.
+  const results = await mapWithConcurrency(
+    rows,
+    CALENDAR_SYNC_CONCURRENCY,
+    (row) => syncSessionForUser(row.user_id, row.session_id),
+  );
 
-    if (result.status === "synced") {
+  for (const result of results) {
+    if (result.status === "rejected") {
+      summary.failed += 1;
+    } else if (result.value.status === "synced") {
       summary.synced += 1;
-    } else if (result.status === "removed") {
+    } else if (result.value.status === "removed") {
       summary.removed += 1;
     } else {
       summary.failed += 1;

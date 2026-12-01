@@ -7,10 +7,22 @@ const MIGRATIONS_DIR = fileURLToPath(
   new URL("../../../../supabase/migrations/", import.meta.url),
 );
 
+/*
+ * The assertions below scan every migration repeatedly. Reading the directory
+ * and each file on every lookup made this suite take seconds of real I/O and
+ * time out whenever the runner was saturated, so both are cached per process.
+ */
+let cachedFiles: string[] | null = null;
+const cachedContents = new Map<string, string>();
+
 function migrationFiles(): string[] {
-  return readdirSync(MIGRATIONS_DIR)
-    .filter((file) => file.endsWith(".sql"))
-    .sort();
+  if (!cachedFiles) {
+    cachedFiles = readdirSync(MIGRATIONS_DIR)
+      .filter((file) => file.endsWith(".sql"))
+      .sort();
+  }
+
+  return cachedFiles;
 }
 
 function versionOf(file: string): string {
@@ -18,7 +30,16 @@ function versionOf(file: string): string {
 }
 
 function readMigration(file: string): string {
-  return readFileSync(`${MIGRATIONS_DIR}/${file}`, "utf8");
+  const cached = cachedContents.get(file);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const body = readFileSync(`${MIGRATIONS_DIR}/${file}`, "utf8");
+  cachedContents.set(file, body);
+
+  return body;
 }
 
 /** The file whose definition wins: the last one that redefines the object. */

@@ -4,6 +4,7 @@ import { Loader2, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 
+import { sendDeferredDelete } from "@/components/assignments/deferred-delete";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -62,7 +63,7 @@ export function DeleteAssignmentButton({
 
     toast({
       variant: "info",
-      title: "Assignment deleted",
+      title: "Deleting assignment…",
       description: "Removing it in a few seconds. You can still undo.",
       duration: UNDO_WINDOW_MS,
       action: {
@@ -84,17 +85,20 @@ export function DeleteAssignmentButton({
     scheduleDelete(
       undoKey,
       () => {
-        void fetch(`/api/assignments/${assignmentId}`, {
-          method: "DELETE",
-          // Lets a pagehide flush finish even if the tab closes immediately.
-          keepalive: true,
-        })
-          .then((response) => {
-            if (!response.ok) {
-              console.error(
-                "Deferred assignment delete failed",
-                response.status,
-              );
+        void sendDeferredDelete(`/api/assignments/${assignmentId}`).then(
+          (result) => {
+            if (result.outcome === "failed") {
+              // The toast already said the assignment was going; if the server
+              // refused, say so instead of leaving a delete that never happened.
+              console.error("Deferred assignment delete failed", {
+                status: result.status,
+              });
+              toast({
+                variant: "error",
+                title: "Could not delete the assignment",
+                description:
+                  "Nothing was removed. Check your connection and try again.",
+              });
               return;
             }
 
@@ -102,10 +106,8 @@ export function DeleteAssignmentButton({
               router.push("/assignments");
               router.refresh();
             }
-          })
-          .catch(() => {
-            console.error("Deferred assignment delete failed");
-          });
+          },
+        );
       },
       UNDO_WINDOW_MS,
     );

@@ -7,12 +7,16 @@ import * as React from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
-import type { AttendanceRecap } from "@/lib/attendance/meeting-types";
+import type {
+  AttendanceRecap,
+  AttendanceRecapStudent,
+} from "@/lib/attendance/meeting-types";
 import {
   SHEET_CELL_CLASSES,
   SHEET_CODES,
   SHEET_LABELS,
   SHEET_STATUSES,
+  sheetMeetingCount,
   sheetPercentage,
   sheetTotals,
   type SheetLocale,
@@ -98,22 +102,32 @@ export function AttendanceSheet({
   );
   const [gradeInput, setGradeInput] = React.useState("");
 
-  const totalMeetings = recap.meetings.length;
-  const percentages = recap.students.map((student) =>
-    sheetPercentage(
-      sheetTotals(
-        Object.fromEntries(
-          recap.meetings.map((meeting) => [
-            meeting.sessionId,
-            cells[`${meeting.sessionId}:${student.userId}`] ??
-              student.cells[meeting.sessionId] ??
-              "not_recorded",
-          ]),
-        ) as Record<string, AttendanceMeetingCellStatus>,
-      ).present,
-      totalMeetings,
-    ),
-  );
+  // Columns are every meeting in the sheet; "Total Pertemuan" and the
+  // percentage only count the ones the lecturer actually opened. A meeting that
+  // was never held contributes to no total.
+  const meetingColumns = recap.meetings.length;
+  const heldMeetings = recap.meetings.filter(
+    (meeting) => meeting.opened,
+  ).length;
+  const rowCellsFor = (
+    student: AttendanceRecapStudent,
+  ): Record<string, AttendanceMeetingCellStatus> =>
+    Object.fromEntries(
+      recap.meetings.map((meeting) => [
+        meeting.sessionId,
+        cells[`${meeting.sessionId}:${student.userId}`] ??
+          student.cells[meeting.sessionId] ??
+          "not_recorded",
+      ]),
+    ) as Record<string, AttendanceMeetingCellStatus>;
+  const percentages = recap.students.map((student) => {
+    const rowCells = rowCellsFor(student);
+
+    return sheetPercentage(
+      sheetTotals(rowCells).present,
+      sheetMeetingCount(rowCells),
+    );
+  });
   const presentPercentages = percentages.filter(
     (value): value is number => value !== null,
   );
@@ -351,7 +365,7 @@ export function AttendanceSheet({
             </div>
             <div>
               <dt className="text-muted-foreground text-xs">Total Pertemuan</dt>
-              <dd className="text-2xl font-semibold">{totalMeetings}</dd>
+              <dd className="text-2xl font-semibold">{heldMeetings}</dd>
             </div>
             <div>
               <dt className="text-muted-foreground text-xs">
@@ -393,7 +407,7 @@ export function AttendanceSheet({
                 </span>
               </th>
               <th
-                colSpan={totalMeetings}
+                colSpan={meetingColumns}
                 className="px-3 py-2 text-center text-xs font-medium"
               >
                 Pertemuan
@@ -461,16 +475,12 @@ export function AttendanceSheet({
           </thead>
           <tbody>
             {recap.students.map((student, index) => {
-              const rowCells = Object.fromEntries(
-                recap.meetings.map((meeting) => [
-                  meeting.sessionId,
-                  (cells[`${meeting.sessionId}:${student.userId}`] ??
-                    student.cells[meeting.sessionId] ??
-                    "not_recorded") as AttendanceMeetingCellStatus,
-                ]),
-              ) as Record<string, AttendanceMeetingCellStatus>;
+              const rowCells = rowCellsFor(student);
               const totals = sheetTotals(rowCells);
-              const percentage = sheetPercentage(totals.present, totalMeetings);
+              const percentage = sheetPercentage(
+                totals.present,
+                sheetMeetingCount(rowCells),
+              );
 
               return (
                 <tr key={student.userId}>

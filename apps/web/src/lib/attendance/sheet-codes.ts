@@ -54,6 +54,31 @@ export const SHEET_LABELS = {
 export type SheetLocale = keyof typeof SHEET_LABELS;
 
 /**
+ * The denominator of the reference formula for one student: the meetings that
+ * actually counted for them.
+ *
+ * A cell reads `not_applicable` when the lecturer never opened the meeting or
+ * the student joined after it started (`buildAttendanceRecap`). Neither is a
+ * meeting the student could attend, and the recap already leaves both out of
+ * every total, so the sheet must not divide by them either: a course with three
+ * created meetings and one held would otherwise report 33% on the sheet and
+ * 100% on the student's own page and exam eligibility.
+ */
+export function sheetMeetingCount(
+  cells: Readonly<Record<string, AttendanceMeetingCellStatus>>,
+): number {
+  let counted = 0;
+
+  for (const status of Object.values(cells)) {
+    if (status !== "not_applicable") {
+      counted += 1;
+    }
+  }
+
+  return counted;
+}
+
+/**
  * Reference formula: Persentase = (H / Total Pertemuan) × 100. Late does not
  * enter the numerator; `null` when there is no meeting yet.
  */
@@ -76,6 +101,18 @@ export type SheetTotals = {
   late: number;
 };
 
+type SheetStatus = (typeof SHEET_STATUSES)[number];
+
+const COUNTED_STATUSES = new Set<string>(SHEET_STATUSES);
+
+/**
+ * A whitelist, not an `in` check: `"toString" in totals` is true, so a stored
+ * value that happens to match an inherited key would corrupt the counter.
+ */
+function isCountedStatus(status: string): status is SheetStatus {
+  return COUNTED_STATUSES.has(status);
+}
+
 /** Count one student's cells into the five sheet columns. */
 export function sheetTotals(
   cells: Readonly<Record<string, AttendanceMeetingCellStatus>>,
@@ -89,8 +126,8 @@ export function sheetTotals(
   };
 
   for (const status of Object.values(cells)) {
-    if (status in totals) {
-      totals[status as keyof SheetTotals] += 1;
+    if (isCountedStatus(status)) {
+      totals[status] += 1;
     }
   }
 

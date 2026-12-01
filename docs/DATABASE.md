@@ -734,9 +734,9 @@ select count(*) from public.class_verification_requests where submitted_at is nu
 -- as a platform admin who does not own the draft: expect 0
 ```
 
-The automated equivalent is `pnpm test:integration` (see `tests/integration/rls.test.ts`,
-`tests/integration/class-workflow.test.ts`, and
-`tests/integration/authorization-matrix.test.ts`), which includes the four push tables. It
+The automated equivalent is `pnpm test:integration` (see `tests/integration/rls-*.test.ts`,
+`tests/integration/class-*.test.ts`, and `tests/integration/authz-*.test.ts`), which includes
+the four push tables. It
 passes against a freshly reset local Supabase instance (all migrations and the seed
 applied from empty), and the CI `integration` job runs the same sequence on a disposable
 local stack. It has not been run against the live project.

@@ -3,6 +3,7 @@
 import { Check, Circle, Loader2 } from "lucide-react";
 import { useState, useTransition } from "react";
 
+import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils/cn";
 
 type CompletionToggleProps = {
@@ -24,16 +25,24 @@ export function CompletionToggle({
   completed: initialCompleted,
   title,
 }: CompletionToggleProps) {
+  const { toast } = useToast();
   const [completed, setCompleted] = useState(initialCompleted);
-  const [failed, setFailed] = useState(false);
   const [isPending, startTransition] = useTransition();
+
+  // A failed save looked like a colour change on one 28px circle, which is
+  // invisible to a screen reader and easy to miss with a mouse.
+  function reportFailure() {
+    toast({
+      variant: "error",
+      title: "Could not update your done mark",
+      description: "Nothing changed. Check your connection and try again.",
+    });
+  }
 
   function toggle() {
     const next = !completed;
 
     startTransition(async () => {
-      setFailed(false);
-
       try {
         const response = await fetch(
           `/api/assignments/${assignmentId}/completion`,
@@ -45,13 +54,13 @@ export function CompletionToggle({
         );
 
         if (!response.ok) {
-          setFailed(true);
+          reportFailure();
           return;
         }
 
         setCompleted(next);
       } catch {
-        setFailed(true);
+        reportFailure();
       }
     });
   }
@@ -75,7 +84,6 @@ export function CompletionToggle({
         completed
           ? "border-success/40 bg-success-soft text-success"
           : "border-border text-muted-foreground hover:text-foreground hover:border-foreground/30",
-        failed && "border-danger/50 text-danger",
       )}
     >
       {isPending ? (

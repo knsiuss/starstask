@@ -1,10 +1,11 @@
 import Link from "next/link";
 
 import { AttendanceHistory } from "@/components/attendance/attendance-history";
+import { paginateAttendanceHistory } from "@/lib/attendance/meeting-history";
 import type { StudentAttendanceView } from "@/lib/db/attendance";
 import type { AttendanceQuery } from "@starstask/contracts";
 
-export const ATTENDANCE_HISTORY_PAGE_SIZE = 15;
+const ATTENDANCE_HISTORY_PAGE_SIZE = 15;
 
 function pageHref(query: AttendanceQuery, page: number): string {
   const params = new URLSearchParams();
@@ -56,16 +57,15 @@ export function AttendanceHistorySection({
   query: AttendanceQuery;
   page: number;
 }) {
-  const total = view.entries.length;
-  const totalPages = Math.max(
-    1,
-    Math.ceil(total / ATTENDANCE_HISTORY_PAGE_SIZE),
-  );
-  const currentPage = Math.min(Math.max(1, page), totalPages);
-  const start = (currentPage - 1) * ATTENDANCE_HISTORY_PAGE_SIZE;
-  const entries = view.entries.slice(
-    start,
-    start + ATTENDANCE_HISTORY_PAGE_SIZE,
+  const {
+    items: entries,
+    page: currentPage,
+    totalPages,
+    total,
+  } = paginateAttendanceHistory(
+    view.entries,
+    page,
+    ATTENDANCE_HISTORY_PAGE_SIZE,
   );
 
   return (

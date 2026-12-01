@@ -562,38 +562,35 @@ export const listMyClassDirectory = cache(async function listMyClassDirectory(
   }));
 });
 
-/** One request per class, matching the dashboard's exact-count approach. */
+/**
+ * One grouped roundtrip for every class instead of a head count each. The
+ * function returns only classes the caller may see, so a class the caller does
+ * not belong to simply has no row and counts as zero, exactly as the per-class
+ * count did for an empty class.
+ */
 async function countPublishedAssignmentsByClass(
   classIds: string[],
 ): Promise<Map<string, number>> {
+  if (classIds.length === 0) {
+    return new Map();
+  }
+
   const supabase = await createSupabaseServerClient();
-
-  const results = await Promise.all(
-    classIds.map((classId) =>
-      supabase
-        .from("assignments")
-        .select("id", { count: "exact", head: true })
-        .eq("class_id", classId)
-        .eq("status", "published"),
-    ),
-  );
-
-  const counts = new Map<string, number>();
-
-  results.forEach((result, index) => {
-    const classId = classIds[index];
-
-    if (result.error) {
-      throw new DataAccessError(
-        "Could not count class assignments",
-        result.error.code,
-      );
-    }
-
-    if (classId) {
-      counts.set(classId, result.count ?? 0);
-    }
+  const { data, error } = await supabase.rpc("get_class_task_counts", {
+    p_class_ids: classIds,
   });
+
+  if (error) {
+    throw new DataAccessError("Could not count class assignments", error.code);
+  }
+
+  const counts = new Map<string, number>(classIds.map((id) => [id, 0]));
+
+  for (const row of data ?? []) {
+    if (typeof row.scoped_tasks === "number") {
+      counts.set(row.class_id, row.scoped_tasks);
+    }
+  }
 
   return counts;
 }

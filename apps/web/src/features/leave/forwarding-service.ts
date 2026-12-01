@@ -5,22 +5,13 @@ import type { LeaveReportFormat } from "@starstask/contracts";
 import { ApiError, forbidden, notFound } from "@/lib/api/errors";
 import { getSessionUser } from "@/lib/auth/session";
 import { getClassBySlug, getClassRole } from "@/lib/db/classes";
-import {
-  listEvidenceForRequests,
-  listLeaveReportRowsByIds,
-  type LeaveReportRow,
-} from "@/lib/db/leave";
+import { listLeaveReportRowsByIds } from "@/lib/db/leave";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { toLeaveApiError } from "@/features/leave/errors";
-import { downloadEvidenceBytes } from "@/features/leave/evidence-service";
-import {
-  buildCompletePdf,
-  buildSummaryPdf,
-  reportFilename,
-  type EvidenceSource,
-  type MissingAttachment,
-  type ReportClassInfo,
-  type ReportInput,
+import { buildPackage } from "@/features/leave/forwarding-package";
+import type {
+  MissingAttachment,
+  ReportClassInfo,
 } from "@/features/leave/reports/pdf";
 
 export type ForwardingResult = {
@@ -32,6 +23,14 @@ export type ForwardingResult = {
   missing: MissingAttachment[];
 };
 
+type RecordedForwarding = {
+  id: string;
+  reference: string;
+  requestCount: number;
+  /** The requests the recorded package was built from. */
+  requestIds: string[];
+};
+
 /**
  * Builds the package, then commits the forwarding record.
  *
@@ -39,6 +38,11 @@ export type ForwardingResult = {
  * function is called only once bytes exist. If generation throws, nothing is
  * recorded and no request moves to `forwarded`. If the function throws, the same
  * is true — the caller gets an error and the requests stay `submitted`.
+ *
+ * A retry carries the same idempotency key as the attempt it repeats. The
+ * recorded package is answered from the record itself and no second package is
+ * committed; its bytes are rebuilt from the live rows because the artifact is
+ * not stored.
  *
  * The response returns the bytes for immediate download. StarsTask does not
  * claim the report was emailed or that the lecturer received it.
@@ -69,6 +73,51 @@ export async function forwardLeaveRequests(options: {
     throw forbidden();
   }
 
+  const classInfo: ReportClassInfo = {
+    name: classRecord.name,
+    slug: classRecord.slug,
+    courseName: classRecord.course_name,
+    semester: classRecord.semester,
+    academicYear: classRecord.academic_year,
+    lecturerName: classRecord.lecturer_name,
+  };
+
+  const generatedBy = session.profile?.display_name ?? "A class admin";
+
+  const recorded = await findRecordedForwarding(
+    classRecord.id,
+    options.idempotencyKey,
+  );
+
+  if (recorded) {
+    if (!sameSelection(recorded.requestIds, options.requestIds)) {
+      throw new ApiError(
+        409,
+        "conflict",
+        "This attempt already produced a different package.",
+      );
+    }
+
+    const rows = await listLeaveReportRowsByIds({
+      classId: classRecord.id,
+      requestIds: recorded.requestIds,
+    });
+
+    const replayed = await buildPackage({
+      classInfo,
+      rows,
+      reportFormat: options.reportFormat,
+      generatedBy,
+    });
+
+    return {
+      forwardingId: recorded.id,
+      forwardingReference: recorded.reference,
+      requestCount: recorded.requestCount,
+      ...replayed,
+    };
+  }
+
   const rows = await listLeaveReportRowsByIds({
     classId: classRecord.id,
     requestIds: options.requestIds,
@@ -94,49 +143,12 @@ export async function forwardLeaveRequests(options: {
     );
   }
 
-  const classInfo: ReportClassInfo = {
-    name: classRecord.name,
-    slug: classRecord.slug,
-    courseName: classRecord.course_name,
-    semester: classRecord.semester,
-    academicYear: classRecord.academic_year,
-    lecturerName: classRecord.lecturer_name,
-  };
-
-  const reportInput: ReportInput = {
+  const built = await buildPackage({
     classInfo,
-    from: null,
-    to: null,
     rows,
-    generatedAt: new Date(),
-    generatedBy: session.profile?.display_name ?? "A class admin",
-  };
-
-  const evidenceByRequest =
-    options.reportFormat === "complete"
-      ? await loadEvidence(rows)
-      : new Map<string, EvidenceSource[]>();
-
-  let bytes: Uint8Array;
-  let missing: MissingAttachment[] = [];
-
-  if (options.reportFormat === "complete") {
-    const built = await buildCompletePdf(reportInput, evidenceByRequest, {
-      load: downloadEvidenceBytes,
-    });
-
-    bytes = built.bytes;
-    missing = built.missing;
-  } else {
-    bytes = await buildSummaryPdf(reportInput);
-  }
-
-  const filename = reportFilename(
-    classRecord.slug,
-    options.reportFormat,
-    null,
-    null,
-  );
+    reportFormat: options.reportFormat,
+    generatedBy,
+  });
 
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.rpc("complete_leave_forwarding", {
@@ -144,7 +156,7 @@ export async function forwardLeaveRequests(options: {
     p_request_ids: options.requestIds,
     p_recipient_name: options.recipientName,
     p_recipient_email: options.recipientEmail,
-    p_report_reference: filename,
+    p_report_reference: built.filename,
     p_report_format: options.reportFormat,
     p_idempotency_key: options.idempotencyKey,
   });
@@ -167,29 +179,70 @@ export async function forwardLeaveRequests(options: {
     forwardingId: record.id,
     forwardingReference: record.reference,
     requestCount: record.request_count,
-    filename,
-    bytes,
-    missing,
+    ...built,
   };
 }
 
-async function loadEvidence(
-  rows: LeaveReportRow[],
-): Promise<Map<string, EvidenceSource[]>> {
-  const grouped = await listEvidenceForRequests(rows.map((row) => row.id));
-  const mapped = new Map<string, EvidenceSource[]>();
+/**
+ * A forwarding already recorded for this class and key, with the requests it
+ * covered.
+ *
+ * The lookup is class-scoped: a key that belongs to another class is not a
+ * forwarding of this one. The read runs under the caller's own client, so the
+ * forwarding policy decides whether it is even visible.
+ */
+async function findRecordedForwarding(
+  classId: string,
+  idempotencyKey: string,
+): Promise<RecordedForwarding | null> {
+  const supabase = await createSupabaseServerClient();
 
-  for (const [requestId, items] of grouped) {
-    mapped.set(
-      requestId,
-      items.map((item) => ({
-        requestId: item.requestId,
-        storagePath: item.storagePath,
-        originalFilename: item.originalFilename,
-        mimeType: item.mimeType,
-      })),
+  const { data, error } = await supabase
+    .from("leave_request_forwardings")
+    .select("id, reference, request_count")
+    .eq("class_id", classId)
+    .eq("idempotency_key", idempotencyKey)
+    .maybeSingle();
+
+  if (error) {
+    throw new ApiError(
+      500,
+      "internal_error",
+      "Could not check the forwarding record.",
     );
   }
 
-  return mapped;
+  if (!data) {
+    return null;
+  }
+
+  const { data: items, error: itemsError } = await supabase
+    .from("leave_request_forwarding_items")
+    .select("request_id")
+    .eq("forwarding_id", data.id);
+
+  if (itemsError) {
+    throw new ApiError(
+      500,
+      "internal_error",
+      "Could not check the forwarded requests.",
+    );
+  }
+
+  return {
+    id: data.id,
+    reference: data.reference,
+    requestCount: data.request_count,
+    requestIds: (items ?? []).map((item) => item.request_id),
+  };
+}
+
+function sameSelection(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+
+  const expected = [...right].sort();
+
+  return [...left].sort().every((value, index) => value === expected[index]);
 }

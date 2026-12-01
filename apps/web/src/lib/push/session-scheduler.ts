@@ -7,6 +7,7 @@ import {
   type NativePushSender,
 } from "@/lib/push/fcm-sender";
 import { nextAttemptAt } from "@/lib/push/reminder-schedule";
+import { mapWithConcurrency } from "@/lib/utils/map-with-concurrency";
 import {
   evaluateSessionReminder,
   MAX_DELIVERY_ATTEMPTS,
@@ -32,6 +33,20 @@ export type SessionReminderSummary = {
   skipped: number;
 };
 
+/** Which summary counter one delivered claim belongs to. */
+type ClaimOutcome = "sent" | "retried" | "failed" | "skipped";
+
+/** Claims in flight at once. Each claim is a push round trip plus DB writes. */
+const CLAIM_CONCURRENCY = 8;
+
+export type SessionReminderOptions = {
+  store: SessionReminderStore;
+  sender: PushSender;
+  nativeSender?: NativePushSender;
+  now?: Date;
+  limit?: number;
+};
+
 /**
  * Runs one reminder pass for discussion sessions.
  *
@@ -40,13 +55,9 @@ export type SessionReminderSummary = {
  * database state, then deliver to every active device. Because the ledger lives
  * in Postgres, a closed browser or an offline user does not stop delivery.
  */
-export async function runSessionReminders(options: {
-  store: SessionReminderStore;
-  sender: PushSender;
-  nativeSender?: NativePushSender;
-  now?: Date;
-  limit?: number;
-}): Promise<SessionReminderSummary> {
+export async function runSessionReminders(
+  options: SessionReminderOptions,
+): Promise<SessionReminderSummary> {
   const now = options.now ?? new Date();
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
@@ -93,77 +104,122 @@ export async function runSessionReminders(options: {
       : [],
   );
 
-  for (const claim of claims) {
-    const decision = evaluateSessionReminder(claim, nowMs);
+  const deliveries = await mapWithConcurrency(
+    claims,
+    CLAIM_CONCURRENCY,
+    (claim) =>
+      deliverSessionClaim(options, claim, {
+        nowIso,
+        nowMs,
+        subscriptionsByUser,
+        nativeByUser,
+      }),
+  );
+  let firstFailure: unknown = null;
 
-    if (decision.kind === "skip") {
-      await options.store.completeReminder(
-        claim.id,
-        "skipped",
-        decision.reason,
-        null,
-      );
-      summary.skipped += 1;
+  for (const delivery of deliveries) {
+    if (delivery.status === "rejected") {
+      firstFailure ??= delivery.reason;
       continue;
     }
 
-    const targets = subscriptionsByUser.get(claim.user_id) ?? [];
-    const nativeTargets = nativeByUser.get(claim.user_id) ?? [];
+    summary[delivery.value] += 1;
+  }
 
-    if (targets.length === 0 && nativeTargets.length === 0) {
-      await options.store.completeReminder(
-        claim.id,
-        "skipped",
-        "no_device",
-        null,
+  // One claim failing must not strand the rest of the ledger, but the cron still
+  // has to report the failure.
+  if (firstFailure) {
+    throw firstFailure;
+  }
+
+  return summary;
+}
+
+/**
+ * Delivers one claimed reminder and reports which counter it belongs to.
+ *
+ * Returning the counter instead of mutating the shared summary keeps the batch
+ * safe to run concurrently.
+ */
+async function deliverSessionClaim(
+  options: SessionReminderOptions,
+  claim: SessionReminderClaim,
+  context: {
+    nowIso: string;
+    nowMs: number;
+    subscriptionsByUser: ReturnType<typeof groupSubscriptionsByUser>;
+    nativeByUser: ReturnType<typeof groupNativeTokensByUser>;
+  },
+): Promise<ClaimOutcome> {
+  const { nowIso, nowMs, subscriptionsByUser, nativeByUser } = context;
+  const decision = evaluateSessionReminder(claim, nowMs);
+
+  if (decision.kind === "skip") {
+    await options.store.completeReminder(
+      claim.id,
+      "skipped",
+      decision.reason,
+      null,
+    );
+
+    return "skipped";
+  }
+
+  const targets = subscriptionsByUser.get(claim.user_id) ?? [];
+  const nativeTargets = nativeByUser.get(claim.user_id) ?? [];
+
+  if (targets.length === 0 && nativeTargets.length === 0) {
+    await options.store.completeReminder(
+      claim.id,
+      "skipped",
+      "no_device",
+      null,
+    );
+
+    return "skipped";
+  }
+
+  const outcomes = await Promise.all(
+    targets.map(async (target) => {
+      const outcome = await sendPushSafely(
+        options.sender,
+        target,
+        decision.payload,
       );
-      summary.skipped += 1;
-      continue;
-    }
 
-    const outcomes = await Promise.all(
-      targets.map(async (target) => {
-        const outcome = await sendPushSafely(
-          options.sender,
+      if (outcome.ok) {
+        await options.store.markSubscriptionSuccess(target.id, nowIso);
+      } else if (outcome.disableSubscription) {
+        await options.store.disableSubscription(target.id, nowIso);
+      }
+
+      return outcome;
+    }),
+  );
+
+  if (options.nativeSender) {
+    const nativeOutcomes = await Promise.all(
+      nativeTargets.map(async (target) => {
+        const outcome = await sendNativeSafely(
+          options.nativeSender as NativePushSender,
           target,
           decision.payload,
         );
 
         if (outcome.ok) {
-          await options.store.markSubscriptionSuccess(target.id, nowIso);
+          await options.store.markNativeTokenSuccess?.(target.id, nowIso);
         } else if (outcome.disableSubscription) {
-          await options.store.disableSubscription(target.id, nowIso);
+          await options.store.disableNativeToken?.(target.id, nowIso);
         }
 
         return outcome;
       }),
     );
 
-    if (options.nativeSender) {
-      const nativeOutcomes = await Promise.all(
-        nativeTargets.map(async (target) => {
-          const outcome = await sendNativeSafely(
-            options.nativeSender as NativePushSender,
-            target,
-            decision.payload,
-          );
-
-          if (outcome.ok) {
-            await options.store.markNativeTokenSuccess?.(target.id, nowIso);
-          } else if (outcome.disableSubscription) {
-            await options.store.disableNativeToken?.(target.id, nowIso);
-          }
-
-          return outcome;
-        }),
-      );
-      outcomes.push(...nativeOutcomes);
-    }
-
-    await recordOutcome(options.store, claim, outcomes, nowMs, summary);
+    outcomes.push(...nativeOutcomes);
   }
 
-  return summary;
+  return recordOutcome(options.store, claim, outcomes, nowMs);
 }
 
 async function planReminderRows(
@@ -218,12 +274,11 @@ async function recordOutcome(
   claim: SessionReminderClaim,
   outcomes: PushSendOutcome[],
   nowMs: number,
-  summary: SessionReminderSummary,
-): Promise<void> {
+): Promise<ClaimOutcome> {
   if (outcomes.some((outcome) => outcome.ok)) {
     await store.completeReminder(claim.id, "sent", null, null);
-    summary.sent += 1;
-    return;
+
+    return "sent";
   }
 
   const failure = outcomes.find(
@@ -242,10 +297,11 @@ async function recordOutcome(
       category,
       nextAttemptAt(claim.attempt_count, nowMs),
     );
-    summary.retried += 1;
-    return;
+
+    return "retried";
   }
 
   await store.completeReminder(claim.id, "failed", category, null);
-  summary.failed += 1;
+
+  return "failed";
 }

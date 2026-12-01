@@ -3,8 +3,9 @@
 import { MessageCircleHeart, PencilLine } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
+import { useVisibilityPoll } from "@/components/live/use-visibility-poll";
 import { ConversationListPanel } from "@/components/messages/conversation-list-panel";
 import { Button } from "@/components/ui/button";
 import type { ConversationRow } from "@/lib/db/direct-messages";
@@ -56,10 +57,14 @@ export function MessagesShell({ conversations, myUserId, className }: Props) {
   // Sidebar preview/unread counts refresh from the server (source of truth)
   // so new messages appear without opening the chat. ChatPane's realtime
   // subscription already calls router.refresh() while a chat is open.
-  useEffect(() => {
-    const timer = window.setInterval(() => router.refresh(), 30000);
-    return () => window.clearInterval(timer);
-  }, [router]);
+  //
+  // Only while the tab is visible: a hidden tab used to re-render this whole
+  // route (session + beta check + conversation query) every 30 seconds, and the
+  // hook refreshes once on return so the list is never stale when it is seen.
+  useVisibilityPoll({
+    intervalMs: 30_000,
+    tick: () => router.refresh(),
+  });
 
   const handleSelect = useCallback((conversation: ConversationRow) => {
     setComposing(false);

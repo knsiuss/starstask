@@ -1,27 +1,30 @@
 import "server-only";
 
 import { buildReminderPayload, type ReminderPayload } from "@/lib/push/payload";
-import { groupSubscriptionsByUser, sendPushSafely } from "@/lib/push/batch";
+import { groupSubscriptionsByUser } from "@/lib/push/batch";
+import { deliverClaim, skipClaim } from "@/lib/push/claim-delivery";
 import {
   groupNativeTokensByUser,
-  sendNativeSafely,
   type NativePushSender,
 } from "@/lib/push/fcm-sender";
 import {
   isReminderTypeEnabled,
-  MAX_DELIVERY_ATTEMPTS,
-  nextAttemptAt,
   planReminders,
   REMINDER_HORIZON_MS,
 } from "@/lib/push/reminder-schedule";
-import type { PushSender, PushSendOutcome } from "@/lib/push/sender";
+import type { PushSender } from "@/lib/push/sender";
 import type {
   AudienceEntry,
   CandidateAssignment,
   DeliveryInsert,
   ReminderStore,
 } from "@/lib/push/store";
+import { mapWithConcurrency } from "@/lib/utils/map-with-concurrency";
 import type { PushDeliveryClaim } from "@/types/database";
+
+/** Claims processed at once: enough to hide per-endpoint latency, small enough
+ * to stay inside the 60s cron budget and the push service rate limits. */
+const CLAIM_CONCURRENCY = 8;
 
 export type SchedulerSummary = {
   candidates: number;
@@ -149,74 +152,46 @@ export async function runDeadlineReminders(options: {
       : [],
   );
 
-  for (const claim of claims) {
-    const decision = evaluateClaimedDelivery(claim, nowMs);
+  // Bounded concurrency: each claim costs a push roundtrip plus its DB writes,
+  // so the serial loop let one slow endpoint eat the whole cron budget. Every
+  // claim is still attempted, and a rejection is re-thrown afterwards so the
+  // run is reported as failed without dropping the remaining claims.
+  const claimResults = await mapWithConcurrency(
+    claims,
+    CLAIM_CONCURRENCY,
+    (claim) => {
+      const decision = evaluateClaimedDelivery(claim, nowMs);
 
-    if (decision.kind === "skip") {
-      await options.store.completeDelivery(
-        claim.id,
-        "skipped",
-        decision.reason,
-        null,
-      );
-      summary.skipped += 1;
-      continue;
+      if (decision.kind === "skip") {
+        return skipClaim(claim, decision.reason, options.store);
+      }
+
+      return deliverClaim(claim, decision.payload, {
+        store: options.store,
+        sender: options.sender,
+        nativeSender: options.nativeSender,
+        nowMs,
+        nowIso,
+        subscriptionsByUser,
+        nativeByUser,
+      });
+    },
+  );
+
+  for (const result of claimResults) {
+    if (result.status === "fulfilled") {
+      summary[result.value] += 1;
     }
+  }
 
-    const targets = subscriptionsByUser.get(claim.user_id) ?? [];
-    const nativeTargets = nativeByUser.get(claim.user_id) ?? [];
+  const rejection = claimResults.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
 
-    if (targets.length === 0 && nativeTargets.length === 0) {
-      await options.store.completeDelivery(
-        claim.id,
-        "skipped",
-        "no_device",
-        null,
-      );
-      summary.skipped += 1;
-      continue;
-    }
-
-    const outcomes = await Promise.all(
-      targets.map(async (target) => {
-        const outcome = await sendPushSafely(
-          options.sender,
-          target,
-          decision.payload,
-        );
-
-        if (outcome.ok) {
-          await options.store.markSubscriptionSuccess(target.id, nowIso);
-        } else if (outcome.disableSubscription) {
-          await options.store.disableSubscription(target.id, nowIso);
-        }
-
-        return outcome;
-      }),
-    );
-
-    if (options.nativeSender) {
-      const nativeOutcomes = await Promise.all(
-        nativeTargets.map(async (target) => {
-          const outcome = await sendNativeSafely(
-            options.nativeSender as NativePushSender,
-            target,
-            decision.payload,
-          );
-
-          if (outcome.ok) {
-            await options.store.markNativeTokenSuccess?.(target.id, nowIso);
-          } else if (outcome.disableSubscription) {
-            await options.store.disableNativeToken?.(target.id, nowIso);
-          }
-
-          return outcome;
-        }),
-      );
-      outcomes.push(...nativeOutcomes);
-    }
-
-    await recordOutcome(options.store, claim, outcomes, nowMs, summary);
+  if (rejection) {
+    throw rejection.reason instanceof Error
+      ? rejection.reason
+      : new Error("Delivery attempt failed");
   }
 
   return summary;
@@ -267,41 +242,4 @@ function toDeliveryRow(
     status: "pending",
     next_attempt_at: plan.scheduledFor,
   };
-}
-
-async function recordOutcome(
-  store: ReminderStore,
-  claim: PushDeliveryClaim,
-  outcomes: PushSendOutcome[],
-  nowMs: number,
-  summary: SchedulerSummary,
-): Promise<void> {
-  if (outcomes.some((outcome) => outcome.ok)) {
-    await store.completeDelivery(claim.id, "sent", null, null);
-    summary.sent += 1;
-    return;
-  }
-
-  const failure = outcomes.find(
-    (outcome): outcome is Extract<PushSendOutcome, { ok: false }> =>
-      !outcome.ok,
-  );
-  const category = failure?.category ?? "transient";
-  const canRetry =
-    outcomes.some((outcome) => !outcome.ok && outcome.retryable) &&
-    claim.attempt_count < MAX_DELIVERY_ATTEMPTS;
-
-  if (canRetry) {
-    await store.completeDelivery(
-      claim.id,
-      "pending",
-      category,
-      nextAttemptAt(claim.attempt_count, nowMs),
-    );
-    summary.retried += 1;
-    return;
-  }
-
-  await store.completeDelivery(claim.id, "failed", category, null);
-  summary.failed += 1;
 }
