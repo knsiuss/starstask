@@ -8,6 +8,10 @@ import { pdfTextProvider } from "@/lib/ocr/pdf-text";
 import { enforceRateLimit } from "@/lib/security/rate-limit";
 import { requireSession } from "@/features/classes/class-access";
 
+// Building the workbook or PDF in memory must not be cut off mid-render at
+// the platform default, which is shorter than a large class export needs.
+export const maxDuration = 60;
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 

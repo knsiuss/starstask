@@ -32,6 +32,10 @@ import {
   isAsyncExportConfigured,
 } from "@/lib/queue/export-queue";
 
+// Building the workbook or PDF in memory must not be cut off mid-render at
+// the platform default, which is shorter than a large class export needs.
+export const maxDuration = 60;
+
 export const dynamic = "force-dynamic";
 
 const XLSX_MIME =

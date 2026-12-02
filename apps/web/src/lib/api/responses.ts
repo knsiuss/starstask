@@ -44,12 +44,28 @@ export function publicJson<T>(data: T, maxAgeSeconds = 60): Response {
  * request, so `Content-Disposition` cannot be injected. `no-store` keeps a
  * medical report out of shared caches.
  */
+/**
+ * A `Response` body view over the same memory.
+ *
+ * `Response` accepts only ArrayBuffer-backed views, and a bare `Uint8Array` is
+ * typed over `ArrayBufferLike`. Re-viewing an `ArrayBuffer` costs nothing, so a
+ * multi-megabyte workbook is no longer copied a second time on its way out; the
+ * copy remains only for the exotic shared-buffer case.
+ */
+function asResponseBody(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const { buffer, byteOffset, byteLength } = bytes;
+
+  return buffer instanceof ArrayBuffer
+    ? new Uint8Array(buffer, byteOffset, byteLength)
+    : new Uint8Array(bytes);
+}
+
 export function fileDownload(
   bytes: Uint8Array,
   filename: string,
   contentType: string,
 ): Response {
-  const body = new Uint8Array(bytes);
+  const body = asResponseBody(bytes);
   // Defense in depth: strip quotes and control characters so the header can
   // never split, even if a future caller changes.
   const safeFilename = filename.replace(/["\r\n]/g, "");

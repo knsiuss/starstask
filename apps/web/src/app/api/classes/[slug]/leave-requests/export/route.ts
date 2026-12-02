@@ -29,6 +29,10 @@ import {
 import { buildLeaveZip } from "@/features/leave/reports/zip";
 import { downloadEvidenceBytes } from "@/features/leave/evidence-service";
 
+// Building the workbook or PDF in memory must not be cut off mid-render at
+// the platform default, which is shorter than a large class export needs.
+export const maxDuration = 60;
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
