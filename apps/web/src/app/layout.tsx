@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
 
+import { InstallPrompt } from "@/components/pwa/install-prompt";
 import { ServiceWorkerRegistration } from "@/components/pwa/service-worker-registration";
 import { PostHogProvider } from "@/components/analytics/posthog-provider";
 import { THEME_BOOT_SCRIPT } from "@/lib/theme";
@@ -113,6 +114,7 @@ export default async function RootLayout({
         <PostHogProvider>
           <ToastProvider>
             {children}
+            <InstallPrompt />
             <ServiceWorkerRegistration userId={session?.user.id ?? null} />
           </ToastProvider>
         </PostHogProvider>
