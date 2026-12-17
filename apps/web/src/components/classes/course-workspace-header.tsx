@@ -4,6 +4,8 @@ import Link from "next/link";
 import type { ClassSubjectView } from "@starstask/contracts";
 
 import { CourseAdminMenu } from "@/components/classes/course-admin-menu";
+import { LeaveCourseButton } from "@/components/classes/leave-course-dialog";
+import { ShareCourseButton } from "@/components/classes/share-course-dialog";
 import {
   CourseWorkspaceTabs,
   type CourseTab,
@@ -20,6 +22,12 @@ type CourseWorkspaceHeaderProps = {
   activeTab?: CourseTab;
   canManage: boolean;
   classActive: boolean;
+  /**
+   * True only for members whose `course_scope` is `selected`. Admins
+   * (`canManage === true`) never see the leave-course entry; they leave the
+   * class instead.
+   */
+  canLeaveCourse?: boolean;
 };
 
 /**
@@ -37,8 +45,9 @@ export function CourseWorkspaceHeader({
   activeTab,
   canManage,
   classActive,
+  canLeaveCourse,
 }: CourseWorkspaceHeaderProps) {
-  const base = `/app/classes/${classSlug}`;
+  const base = `/classes/${classSlug}`;
 
   return (
     <>
@@ -119,12 +128,32 @@ export function CourseWorkspaceHeader({
         </div>
 
         {canManage ? (
-          <CourseAdminMenu
-            classSlug={classSlug}
-            courseId={course.id}
-            courseStatus={course.status}
-            classActive={classActive}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            {classActive && course.status === "active" ? (
+              <ShareCourseButton
+                classSlug={classSlug}
+                courseId={course.id}
+                courseName={course.name}
+                label="Share course"
+                className="min-h-9"
+              />
+            ) : null}
+            <CourseAdminMenu
+              classSlug={classSlug}
+              courseId={course.id}
+              courseStatus={course.status}
+              classActive={classActive}
+            />
+          </div>
+        ) : canLeaveCourse ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <LeaveCourseButton
+              classSlug={classSlug}
+              courseId={course.id}
+              courseName={course.name}
+              className="min-h-9"
+            />
+          </div>
         ) : null}
       </header>
 

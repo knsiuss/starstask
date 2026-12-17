@@ -1,23 +1,27 @@
 import { NextResponse } from "next/server";
 
 import { ApiError } from "@/lib/api/errors";
+import { getSessionUser } from "@/lib/auth/session";
 import {
   getOrCreateConversation,
   listConversations,
   searchUsers,
 } from "@/lib/db/direct-messages";
-import {
-  enforceRateLimit,
-  getClientIdentifier,
-} from "@/lib/security/rate-limit";
+import { enforceRateLimit } from "@/lib/security/rate-limit";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
+    const session = await getSessionUser();
+
+    if (!session) {
+      return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+    }
+
     await enforceRateLimit({
       action: "dm:conversations:list",
-      identifier: getClientIdentifier(request),
+      identifier: session.user.id,
       limit: 120,
       windowSeconds: 60,
       onBackendFailure: "closed",
@@ -44,13 +48,20 @@ export async function GET(request: Request) {
       );
     }
 
+    if (error instanceof SyntaxError) {
+      return NextResponse.json(
+        { error: "Invalid request body" },
+        { status: 400 },
+      );
+    }
+
     const code =
       error instanceof Error && "code" in error
         ? String((error as { code?: unknown }).code)
         : "50000";
 
     if (code === "42501") {
-      return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     return NextResponse.json(
@@ -62,9 +73,15 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const session = await getSessionUser();
+
+    if (!session) {
+      return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+    }
+
     await enforceRateLimit({
       action: "dm:conversations:create",
-      identifier: getClientIdentifier(request),
+      identifier: session.user.id,
       limit: 60,
       windowSeconds: 60,
       onBackendFailure: "closed",
@@ -86,6 +103,13 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: error.message },
         { status: error.status },
+      );
+    }
+
+    if (error instanceof SyntaxError) {
+      return NextResponse.json(
+        { error: "Invalid request body" },
+        { status: 400 },
       );
     }
 

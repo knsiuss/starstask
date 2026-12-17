@@ -54,13 +54,38 @@ build if a `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY` exists.
 ```bash
 supabase login
 supabase link --project-ref <project-ref>
-supabase db push --dry-run     # review every migration in supabase/migrations/
-supabase db push
+supabase db push --dry-run --remote   # review every migration in supabase/migrations/
+supabase db push --remote
 ```
+
+CLI 3.x defaults `db push` to the local stack, so `--remote` is required to reach the
+linked project; without it the command reports "Local database is up to date" and
+touches nothing.
 
 What each migration does is listed in `docs/DATABASE.md`. `db push` does **not** apply
 `supabase/seed.sql`; the seed is development-only (course catalogue). Add `--include-seed`
 explicitly if you want those six courses in a staging project.
+
+**One-time history alignment (already-linked projects only).** Four migrations were
+renumbered so that an empty database applies them in dependency order — `db reset` and
+CI failed before that, because a migration altered a table another file had not created
+yet. A project that already applied the old versions must repoint its history once,
+before the next `db push`:
+
+```bash
+supabase migration repair --status reverted   20261116180530 20261119075036 20261119081753 20261152000000 --remote
+supabase migration repair --status applied   20261146000100 20270203000000 20270204000000 --remote
+supabase db push --dry-run --remote
+supabase db push --remote
+```
+
+`20261152000000_performance_rls_followup.sql` is in the reverted list because it was a
+byte-identical duplicate of `20270108000000_performance_rls_followup.sql` and has been
+deleted; its policies were already applied by the surviving copy. The dry run must list
+only the migrations that are genuinely new before the real push runs.
+
+The renumbered files are identical in effect (they only redefine functions and enable
+RLS), so re-applying them is safe. Projects created after this change need nothing.
 
 Verify afterwards:
 

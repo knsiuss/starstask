@@ -1,88 +1,66 @@
-# StarsTask Mobile (Capacitor)
+# StarsTask Mobile — Kotlin (Native Android)
 
-PWA first, native via Capacitor. Same codebase as web, offline-first.
+Native Android app in Kotlin + Jetpack Compose. Backend unchanged:
+same Supabase project, same RPCs, same `native_push_tokens` flow as
+the previous Capacitor/Expo shells.
 
-## Structure
+## Open in Android Studio
 
-- `src/` — mobile entry (reuse web API + Supabase)
-- Offline check-in queue, push via Web Push, E2EE keys in IndexedDB
+1. Open folder `apps/mobile/android` in Android Studio.
+2. On first open, Studio offers to create the Gradle wrapper —
+   accept (it generates `gradlew` + `gradle-wrapper.jar`).
+3. Run on your device (Run ▶). Compose preview works for UI
+   iteration without a device (split-pane preview in Studio).
 
-## Stack
+## Supabase credentials
 
-- Capacitor 6 + Vite + TypeScript
-- Supabase (same project as web)
-- WebCrypto E2EE (same as DM web)
+Copy `local.properties.example` logic: create `android/local.properties`
+(gitignored) with:
 
-## Commands (dari root repo)
-
-```bash
-pnpm --filter @starstask/mobile dev
-pnpm --filter @starstask/mobile build
-pnpm --filter @starstask/mobile sync  # capacitor sync ios/android
+```
+starstask.supabase.url=https://<ref>.supabase.co
+starstask.supabase.publishableKey=sb_publishable_...
 ```
 
-## Android
+Public anon key only — never the service role key.
 
-```bash
-cd apps/mobile
-pnpm install            # dari root repo: pnpm install
-pnpm build              # vite build -> dist/
-npx cap add android     # pertama kali saja: generate folder android/
-npx cap sync android    # setelah ubah web / plugin
-npx cap open android    # buka di Android Studio, lalu Run / Build APK
-```
+Firebase: copy the existing `google-services.json` (kept outside git)
+into `android/app/` for FCM + Crashlytics.
 
-Tanpa Android Studio / SDK, APK debug bisa dibuat langsung:
+## Live preview (edit → langsung terlihat)
 
-```bash
-cd apps/mobile/android
-./gradlew assembleDebug   # Windows: gradlew.bat assembleDebug
-# hasil: android/app/build/outputs/apk/debug/app-debug.apk
-```
+### 1. Compose Design Preview — tanpa device (paling cepat)
 
-Prasyarat: JDK 17+ dan Android SDK (platform + build-tools) terpasang;
-`ANDROID_HOME` menunjuk ke folder SDK. Folder `android/` hasil generate
-di-commit apa adanya (sesuai template Capacitor), jadi tidak perlu
-`cap add` ulang di mesin lain — cukup `cap sync` setelah build web.
+1. Buka file `.kt` di Android Studio, klik tab **Design** (kanan atas,
+   di samping Code — split pane).
+2. Preview me-render otomatis dan **refresh setiap kali Anda edit** —
+   tidak perlu Run/build. Ada juga mode **Interactive** untuk klik
+   tombol dan coba state langsung di panel preview.
+3. Preview yang tersedia: `ui/theme/Theme.kt` (`ThemePreview`),
+   `ui/screens/HomeScreen.kt` (`HomeComponentsPreview`,
+   `StatCardTonesPreview`). Komponen yang butuh network (`HomeScreen`
+   penuh) tidak di-preview — preview hanya untuk composable stateless
+   (header, stat card, quick actions, dsb.).
 
-Push Android memakai `@capacitor/push-notifications` (FCM). Setup
-`google-services.json` + Firebase project dilakukan manual di Android
-Studio; tanpa itu push native belum aktif, Web Push PWA tetap jalan.
+### 2. Apply Changes — di device/emulator yang sedang jalan
 
-## E2E (Maestro)
+1. Run app sekali dari Studio (Run ▶) ke device/emulator (adb sudah
+   terpasang di SDK lokal).
+2. Edit kode Compose, lalu klik **Apply Changes** di toolbar
+   (atau `Run → Apply Changes`) — UI ter-update dalam hitungan detik
+   tanpa rebuild penuh dan tanpa restart Activity.
+3. Di Android Studio terbaru ada **Live Edit**: edit langsung saat app
+   running, perubahan menempel tanpa restart sama sekali.
 
-Flow ada di `e2e/maestro/` — launch smoke test, debug launch, dan deep
-link callback. Butuh Maestro CLI
-([install](https://docs.maestro.dev/get-started/quickstart)) dan device
-atau emulator yang terhubung via adb:
+### 3. Yang tidak bisa hot-swap
 
-```bash
-pnpm --filter @starstask/mobile build
-npx cap sync android
-pnpm --filter @starstask/mobile test:e2e
-```
-
-Token FCM didaftarkan ke web API (`POST /api/push/native-token`) setelah
-login, disimpan di tabel `native_push_tokens`, dan dipakai scheduler
-server (reminder deadline, reminder sesi, event publikasi) lewat pengirim
-FCM (`FIREBASE_SERVICE_ACCOUNT_JSON` di environment deployment). Tanpa
-kredensial itu channel native dilewati diam-diam.
-
-## iOS
-
-```bash
-cd apps/mobile
-npx cap add ios
-# copy ios/Info.plist.snippet.xml into ios/App/App/Info.plist
-npx cap sync ios
-open ios/App/App.xcworkspace
-# Run di iPhone / simulator, deployment target iOS 15+
-```
-
-Push iOS butuh Apple Developer account ($99/tahun) buat TestFlight/App Store.
-Tanpa itu, bisa jalan di simulator + sideload Xcode.
+Perubahan di luar Compose butuh build ulang normal: resource baru
+(ikon, string), `AndroidManifest`, Gradle/dependencies, dan perubahan
+logika non-UI. Untuk itu tetap pakai Run ▶ biasa.
 
 ## Status
 
-- Scaffolding only (2026-11-05). Fitur prioritas: check-in offline,
-  dashboard ringan, notifikasi push.
+Base project functional (2026-11-06): MainActivity + Compose theme
+(mirroring web tokens) + Supabase client. Screens, Google OAuth,
+GPS check-in, offline queue, push registration, and E2EE DM are
+not ported yet — see `docs/ANDROID_PHASE0_AUDIT.md` for the plan.

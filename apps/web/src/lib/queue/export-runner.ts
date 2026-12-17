@@ -1,4 +1,4 @@
-"server-only";
+import "server-only";
 
 /**
  * Async export runners. Each runner mirrors one existing sync export route
@@ -14,7 +14,10 @@ import {
   getAttendanceMeetingDetail,
   listCorrectionAudit,
 } from "@/lib/db/attendance-meetings";
+import { listCourseComponentGrades } from "@/lib/db/course-grades";
+import { loadBrandingForExport } from "@/features/export-branding/service";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { runWithWorkerSupabaseClient } from "@/lib/supabase/server";
 import { listEvidenceForRequests, listLeaveReportRows } from "@/lib/db/leave";
 import type { ExportJob } from "@/lib/db/export-jobs";
 import {
@@ -88,6 +91,13 @@ async function runAttendanceRecap(job: ExportJob): Promise<ExportResult> {
 
   const recap = await getClassAttendanceRecap(classId, subject.id);
   const audits = await listCorrectionAudit(classId, subject.id);
+  const classRowForBranding = found as {
+    institution: string | null;
+  };
+  const [branding, grades] = await Promise.all([
+    loadBrandingForExport(classId, classRowForBranding),
+    listCourseComponentGrades(classId, subject.id),
+  ]);
   const generatedAt = new Date();
   const classRow = found as {
     name?: string;
@@ -107,7 +117,10 @@ async function runAttendanceRecap(job: ExportJob): Promise<ExportResult> {
     generatedAt,
   };
 
-  const bytes = await buildRecapWorkbook(recap, exportContext, audits);
+  const bytes = await buildRecapWorkbook(recap, exportContext, audits, {
+    branding,
+    grades,
+  });
   const filename = buildRecapFilename({
     classCode: classRow.class_code ?? "CLASS",
     className: classRow.name ?? "Class",
@@ -422,6 +435,52 @@ export async function storeExportResult(
   return path;
 }
 
+async function assertWorkerClassManager(
+  userId: string,
+  classId: string,
+): Promise<void> {
+  if (!userId || !classId) {
+    throw new Error("FORBIDDEN_EXPORT_JOB");
+  }
+
+  const admin = createSupabaseAdminClient();
+  const [platformAdminRes, classAdminRes, academicAdminRes] = await Promise.all(
+    [
+      admin
+        .from("platform_admins")
+        .select("user_id")
+        .eq("user_id", userId)
+        .maybeSingle(),
+      admin
+        .from("class_admins")
+        .select("class_id")
+        .eq("class_id", classId)
+        .eq("user_id", userId)
+        .maybeSingle(),
+      admin
+        .from("class_admin_assignments")
+        .select("id")
+        .eq("class_id", classId)
+        .eq("user_id", userId)
+        .is("revoked_at", null)
+        .maybeSingle(),
+    ],
+  );
+
+  if (platformAdminRes.error || classAdminRes.error || academicAdminRes.error) {
+    throw new Error("EXPORT_AUTHZ_CHECK_FAILED");
+  }
+
+  const isAllowed =
+    platformAdminRes.data !== null ||
+    classAdminRes.data !== null ||
+    academicAdminRes.data !== null;
+
+  if (!isAllowed) {
+    throw new Error("FORBIDDEN_EXPORT_JOB");
+  }
+}
+
 /** Runs the matching runner; throws with a sanitized category on failure. */
 export async function runExportJob(job: ExportJob): Promise<ExportResult> {
   const runner = RUNNERS[job.kind];
@@ -430,5 +489,10 @@ export async function runExportJob(job: ExportJob): Promise<ExportResult> {
     throw new Error(`UNKNOWN_EXPORT_KIND:${job.kind}`);
   }
 
-  return runner(job);
+  const classId = String(job.params.classId ?? "");
+  await assertWorkerClassManager(job.user_id, classId);
+
+  return runWithWorkerSupabaseClient(createSupabaseAdminClient(), () =>
+    runner(job),
+  );
 }

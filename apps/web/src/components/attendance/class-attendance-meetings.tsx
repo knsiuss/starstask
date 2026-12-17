@@ -69,7 +69,7 @@ export function ClassAttendanceMeetings({
     null,
   );
   const [error, setError] = React.useState<string | null>(null);
-  const base = `/app/classes/${classSlug}/attendance`;
+  const base = `/classes/${classSlug}/attendance`;
   const apiBase = `/api/classes/${classSlug}/attendance`;
   const openCount = meetings.filter(
     (meeting) => meeting.phase === "open",
@@ -194,6 +194,22 @@ export function ClassAttendanceMeetings({
                   className="h-4 w-4"
                 />
                 Recap .xlsx
+              </a>
+            </Button>
+            <Button
+              asChild
+              size="sm"
+              variant="secondary"
+              title="Used by the StarsTask SIS autofill extension; your session cookies stay in the browser"
+            >
+              <a
+                href={`/api/classes/${classSlug}/attendance/recap-json?subjectId=${exportSubjectId}`}
+              >
+                <Download
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                />
+                Recap JSON
               </a>
             </Button>
             <Button

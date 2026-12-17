@@ -4,6 +4,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { JoinClassForm } from "@/components/classes/join-class-form";
+import { PageShell } from "@/components/layout/page-shell";
 import { SetupNotice } from "@/components/layout/setup-notice";
 import { Alert } from "@/components/ui/alert";
 import { getSessionUser } from "@/lib/auth/session";
@@ -34,21 +35,24 @@ export default async function JoinClassPage({
 }: JoinClassPageProps) {
   if (!isSupabaseConfigured()) {
     return (
-      <div className="mx-auto max-w-xl px-4 py-12 sm:px-6">
+      <PageShell width="reading">
         <SetupNotice />
-      </div>
+      </PageShell>
     );
-  }
-
-  const session = await getSessionUser();
-
-  if (!session) {
-    redirect(buildLoginPath("/classes/join"));
   }
 
   const rawParams = await searchParams;
   const submitted =
     typeof rawParams.invitation === "string" ? rawParams.invitation : "";
+  const session = await getSessionUser();
+
+  if (!session) {
+    const nextPath = submitted
+      ? `/classes/join?invitation=${encodeURIComponent(submitted)}`
+      : "/classes/join";
+    redirect(buildLoginPath(nextPath));
+  }
+
   const token = submitted ? extractInvitationToken(submitted) : null;
 
   if (token) {
@@ -58,7 +62,7 @@ export default async function JoinClassPage({
   const showInvalid = submitted !== "" && token === null;
 
   return (
-    <div className="mx-auto max-w-xl px-4 py-8 sm:px-6 lg:py-10">
+    <PageShell width="reading">
       <Link
         href="/classes"
         className="text-muted-foreground hover:text-foreground focus-visible:outline-accent inline-flex items-center gap-1.5 rounded-sm text-sm focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -79,12 +83,12 @@ export default async function JoinClassPage({
         </span>
 
         <h1 className="mt-4 text-2xl font-semibold tracking-tight">
-          Join a class
+          Join or set up a class
         </h1>
         <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
-          Join with the class name or code if the class accepts open joining, or
-          paste the invitation link a class admin sent you. Either way you
-          become a class member only — never a class admin or platform admin.
+          Enter your class code, semester, and academic year to join your cohort
+          class automatically (or create it if nobody has set it up yet). You
+          can also paste an invitation link from a class admin.
         </p>
 
         {showInvalid ? (
@@ -102,6 +106,6 @@ export default async function JoinClassPage({
           showInvalidLink={showInvalid}
         />
       </div>
-    </div>
+    </PageShell>
   );
 }

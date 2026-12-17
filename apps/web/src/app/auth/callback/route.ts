@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { ApiError } from "@/lib/api/errors";
 import { resolveSignedInHomePath } from "@/lib/auth/developer";
 import { isSupabaseConfigured } from "@/lib/env/public";
 import { recordAuthActivity } from "@/lib/observability/events";
@@ -39,46 +40,55 @@ export async function GET(request: NextRequest) {
     return redirectToLogin("not_configured");
   }
 
-  try {
-    await enforceRateLimit({
-      action: "auth:callback",
-      identifier: getClientIdentifier(request),
-      limit: 30,
-      windowSeconds: 300,
-      onBackendFailure: "closed",
-    });
-  } catch {
-    await recordAuthActivity({
-      eventType: "sign_in_failed",
-      userId: null,
-      reason: "rate_limited",
-    });
-    return redirectToLogin("rate_limited");
-  }
-
   const providerError = requestUrl.searchParams.get("error");
   const code = requestUrl.searchParams.get("code");
 
+  const canRecordFailure = async (): Promise<boolean> => {
+    try {
+      await enforceRateLimit({
+        action: "auth:callback:error",
+        identifier: getClientIdentifier(request),
+        limit: 30,
+        windowSeconds: 300,
+        onBackendFailure: "open",
+      });
+
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError) {
+        return false;
+      }
+
+      return true;
+    }
+  };
+
   if (providerError) {
-    await recordAuthActivity({
-      eventType: "sign_in_failed",
-      userId: null,
-      reason:
-        providerError === "access_denied"
-          ? "oauth_cancelled"
-          : "provider_error",
-    });
+    if (await canRecordFailure()) {
+      await recordAuthActivity({
+        eventType: "sign_in_failed",
+        userId: null,
+        reason:
+          providerError === "access_denied"
+            ? "oauth_cancelled"
+            : "provider_error",
+      });
+    }
+
     return redirectToLogin(
       providerError === "access_denied" ? "oauth_cancelled" : "callback_failed",
     );
   }
 
   if (!code) {
-    await recordAuthActivity({
-      eventType: "sign_in_failed",
-      userId: null,
-      reason: "missing_code",
-    });
+    if (await canRecordFailure()) {
+      await recordAuthActivity({
+        eventType: "sign_in_failed",
+        userId: null,
+        reason: "missing_code",
+      });
+    }
+
     return redirectToLogin("callback_failed");
   }
 

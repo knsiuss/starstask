@@ -95,11 +95,16 @@ export async function openAttendanceMeeting(sessionId: string): Promise<void> {
 export async function closeAttendanceMeeting(
   sessionId: string,
   finalize: boolean,
+  bap?: { topic?: string; notes?: string },
 ): Promise<number> {
   const supabase = await createSupabaseServerClient();
+  const trimmedTopic = bap?.topic?.trim() || null;
+  const trimmedNotes = bap?.notes?.trim() || null;
   const { data, error } = await supabase.rpc("close_attendance_meeting", {
     p_session_id: sessionId,
     p_finalize: finalize,
+    p_bap_topic: trimmedTopic,
+    p_bap_notes: trimmedNotes,
   });
 
   if (error) {

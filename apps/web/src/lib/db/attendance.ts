@@ -24,6 +24,7 @@ import type {
 } from "@/lib/attendance/types";
 import { DataAccessError } from "@/lib/db/assignments";
 import { listMyClasses, loadProfiles } from "@/lib/db/classes";
+import { isCountedAttendanceSession } from "@/lib/attendance/counted-session";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type {
   SessionCheckInMethodRow,
@@ -108,6 +109,8 @@ type SessionRow = {
   ends_at: string;
   time_zone: string;
   status: SessionStatusRow;
+  meeting_number: number | null;
+  attendance_opened_at: string | null;
 };
 
 type CheckInRow = {
@@ -267,7 +270,7 @@ export async function getStudentAttendance(
   const sessionsPromise = supabase
     .from("discussion_sessions")
     .select(
-      "id, class_id, assignment_id, subject_id, title, session_type, location, starts_at, ends_at, time_zone, status",
+      "id, class_id, assignment_id, subject_id, title, session_type, location, starts_at, ends_at, time_zone, status, meeting_number, attendance_opened_at",
     )
     .in("class_id", classIds)
     .neq("status", "cancelled")
@@ -377,6 +380,13 @@ export async function getStudentAttendance(
     const membership = memberships.get(session.class_id);
 
     if (!membership) {
+      return [];
+    }
+
+    // A meeting the lecturer never opened is not a miss: it is excluded here
+    // exactly as the lecturer's recap excludes it, so the two percentages for
+    // the same course agree.
+    if (!isCountedAttendanceSession(session)) {
       return [];
     }
 
@@ -832,7 +842,7 @@ export async function getStudentAttendanceEntry(
   const { data: session, error } = await supabase
     .from("discussion_sessions")
     .select(
-      "id, class_id, assignment_id, subject_id, title, session_type, location, starts_at, ends_at, time_zone, status",
+      "id, class_id, assignment_id, subject_id, title, session_type, location, starts_at, ends_at, time_zone, status, meeting_number, attendance_opened_at",
     )
     .eq("id", sessionId)
     .maybeSingle<SessionRow>();

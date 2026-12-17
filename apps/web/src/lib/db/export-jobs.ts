@@ -1,4 +1,6 @@
-"server-only";
+import "server-only";
+
+import { z } from "zod";
 
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -17,13 +19,16 @@ export type ExportJob = {
   updated_at: string;
 };
 
-/** Creates a job row owned by the caller (RLS owner policy applies). */
+const EXPORT_JOB_COLUMNS =
+  "id, user_id, kind, params, status, result_path, error_category, created_at, updated_at";
+
+/** Creates a job row owned by the caller via service role. */
 export async function createExportJob(input: {
   userId: string;
   kind: string;
   params: Record<string, unknown>;
 }): Promise<ExportJob> {
-  const supabase = await createSupabaseServerClient();
+  const supabase = createSupabaseAdminClient();
   const { data, error } = await supabase
     .from("export_jobs" as never)
     .insert({
@@ -31,7 +36,7 @@ export async function createExportJob(input: {
       kind: input.kind,
       params: input.params,
     } as never)
-    .select("*")
+    .select(EXPORT_JOB_COLUMNS)
     .single();
 
   if (error || !data) {
@@ -46,45 +51,46 @@ export async function getOwnExportJob(
   jobId: string,
   userId: string,
 ): Promise<ExportJob | null> {
+  if (!z.uuid().safeParse(jobId).success) {
+    return null;
+  }
+
   const supabase = await createSupabaseServerClient();
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("export_jobs" as never)
-    .select("*")
+    .select(EXPORT_JOB_COLUMNS)
     .eq("id", jobId)
     .eq("user_id", userId)
     .maybeSingle();
 
+  if (error) {
+    throw new Error("Could not load the export job.");
+  }
+
   return (data as ExportJob | null) ?? null;
 }
 
-/** Worker read: service role, no auth identity needed (QStash-signed). */
+/** Worker read: atomically claims a pending job; finished or running jobs return null. */
 export async function getExportJobForWorker(
   jobId: string,
 ): Promise<ExportJob | null> {
   const supabase = createSupabaseAdminClient();
-  const { data } = await supabase
-    .from("export_jobs" as never)
-    .select("*")
-    .eq("id", jobId)
-    .maybeSingle();
-
-  if (!data) return null;
-
-  const row = data as ExportJob;
-
-  if (row.status === "done" || row.status === "failed") {
-    return null; // Idempotent: finished jobs never run twice.
-  }
-
-  await supabase
+  const { data, error } = await supabase
     .from("export_jobs" as never)
     .update({
       status: "running",
       updated_at: new Date().toISOString(),
     } as never)
-    .eq("id", jobId);
+    .eq("id", jobId)
+    .in("status", ["pending", "failed"])
+    .select(EXPORT_JOB_COLUMNS)
+    .maybeSingle();
 
-  return row;
+  if (error) {
+    throw new Error("Could not claim the export job.");
+  }
+
+  return (data as ExportJob | null) ?? null;
 }
 
 export async function markExportJobDone(
@@ -92,7 +98,7 @@ export async function markExportJobDone(
   resultPath: string,
 ): Promise<void> {
   const supabase = createSupabaseAdminClient();
-  await supabase
+  const { error } = await supabase
     .from("export_jobs" as never)
     .update({
       status: "done",
@@ -100,6 +106,10 @@ export async function markExportJobDone(
       updated_at: new Date().toISOString(),
     } as never)
     .eq("id", jobId);
+
+  if (error) {
+    throw new Error("Could not mark the export job as done.");
+  }
 }
 
 export async function markExportJobFailed(
@@ -107,7 +117,7 @@ export async function markExportJobFailed(
   errorCategory: string,
 ): Promise<void> {
   const supabase = createSupabaseAdminClient();
-  await supabase
+  const { error } = await supabase
     .from("export_jobs" as never)
     .update({
       status: "failed",
@@ -115,4 +125,8 @@ export async function markExportJobFailed(
       updated_at: new Date().toISOString(),
     } as never)
     .eq("id", jobId);
+
+  if (error) {
+    throw new Error("Could not mark the export job as failed.");
+  }
 }

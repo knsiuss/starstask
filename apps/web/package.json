@@ -34,9 +34,10 @@
     "firebase-admin": "^14.5.0",
     "jszip": "3.10.2",
     "lucide-react": "1.63.0",
-    "next": "16.4.3",
+    "next": "16.4.6",
     "pdf-lib": "1.17.1",
     "posthog-js": "^1.445.1",
+    "qrcode": "^1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "0.0.1",
@@ -47,17 +48,20 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",
+    "@opennextjs/cloudflare": "^1.20.16",
     "@playwright/test": "1.64.1",
     "@tailwindcss/postcss": "4.3.3",
     "@types/node": "26.6.6",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@types/web-push": "3.6.4",
     "axe-core": "4.14.0",
     "eslint": "9.39.5",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "16.4.6",
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
-    "vitest": "5.0.5"
+    "vitest": "5.0.5",
+    "wrangler": "^4.157.0"
   }
 }

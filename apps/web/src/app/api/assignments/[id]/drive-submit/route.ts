@@ -5,11 +5,17 @@ import { apiSuccess, handleRouteError } from "@/lib/api/responses";
 import { assertUploadContentLength } from "@/lib/api/upload-limit";
 import { getSessionUser } from "@/lib/auth/session";
 import { getAssignmentDetail } from "@/lib/db/assignments";
+import { getClassRole } from "@/lib/db/classes";
+import { getMemberCourseAccess } from "@/lib/db/course-access";
 import { insertDriveSubmission } from "@/lib/db/drive-submissions";
 import { isSupabaseConfigured } from "@/lib/env/public";
 import { enforceRateLimit } from "@/lib/security/rate-limit";
-import { validateAttachmentFile } from "@/lib/storage/attachments";
-import { uploadToStorage } from "@/lib/storage/b2";
+import {
+  buildStoragePath,
+  validateAttachmentFile,
+} from "@/lib/storage/attachments";
+import { deleteStoredObject, uploadToStorageWithKey } from "@/lib/storage/b2";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -54,12 +60,66 @@ export async function POST(
     if (!assignment) {
       throw new ApiError(404, "not_found", "Assignment not found.");
     }
+    if (assignment.class_id) {
+      const role = await getClassRole(assignment.class_id);
+
+      if (!role.canManage) {
+        if (!role.isMember) {
+          throw new ApiError(404, "not_found", "Assignment not found.");
+        }
+
+        const supabase = await createSupabaseServerClient();
+        const [access, subjectRow] = await Promise.all([
+          getMemberCourseAccess(assignment.class_id, session.user.id),
+          supabase
+            .from("assignments")
+            .select("subject_id")
+            .eq("id", assignment.id)
+            .maybeSingle(),
+        ]);
+
+        if (
+          access.scope === "selected" &&
+          (!subjectRow.data?.subject_id ||
+            !access.allowedSubjectIds.has(subjectRow.data.subject_id))
+        ) {
+          throw new ApiError(404, "not_found", "Assignment not found.");
+        }
+      }
+    }
+    if (assignment.content_type === "class_announcement") {
+      throw new ApiError(
+        422,
+        "invalid_assignment_type",
+        "Announcements do not accept submissions.",
+      );
+    }
     if (assignment.user_id === session.user.id) {
       throw new ApiError(
         403,
         "forbidden",
         "You cannot submit to your own assignment.",
       );
+    }
+
+    if (assignment.status !== "published") {
+      throw new ApiError(
+        403,
+        "forbidden",
+        "Submissions are only accepted for published assignments.",
+      );
+    }
+
+    if (assignment.deadline) {
+      const deadlineMs = Date.parse(assignment.deadline);
+
+      if (!Number.isNaN(deadlineMs) && deadlineMs < Date.now()) {
+        throw new ApiError(
+          400,
+          "deadline_passed",
+          "The deadline for this assignment has passed.",
+        );
+      }
     }
 
     // Refuse oversized bodies (or bodies with no declared length) before the
@@ -82,29 +142,43 @@ export async function POST(
       throw new ApiError(422, "invalid_file", validated.error);
     }
 
-    const stored = await uploadToStorage(
-      validated.value.originalFilename,
+    const storageKey = buildStoragePath(
+      session.user.id,
+      parsed.data,
+      validated.value.objectName,
+    );
+    const stored = await uploadToStorageWithKey(
+      storageKey,
       validated.value.bytes,
       validated.value.mimeType,
     );
 
-    const { row, shareToken } = await insertDriveSubmission({
-      assignmentId: parsed.data,
-      userId: session.user.id,
-      driveFileId: driveFileId || null,
-      driveFileName: validated.value.originalFilename,
-      mimeType: validated.value.mimeType,
-      fileSize: validated.value.fileSize,
-      storagePath: stored.path,
-      storageProvider: stored.provider,
-      source: "google_drive",
-    });
+    let inserted: Awaited<ReturnType<typeof insertDriveSubmission>>;
+
+    try {
+      inserted = await insertDriveSubmission({
+        assignmentId: parsed.data,
+        userId: session.user.id,
+        driveFileId: driveFileId || null,
+        driveFileName: validated.value.originalFilename,
+        mimeType: validated.value.mimeType,
+        fileSize: validated.value.fileSize,
+        storagePath: stored.path,
+        storageProvider: stored.provider,
+        source: "google_drive",
+      });
+    } catch (insertError) {
+      await deleteStoredObject(stored.provider, stored.path).catch(
+        () => undefined,
+      );
+      throw insertError;
+    }
 
     return apiSuccess(
       {
-        submissionId: row.id,
-        fileName: row.drive_file_name,
-        lecturerPath: `/d/${shareToken}`,
+        submissionId: inserted.row.id,
+        fileName: inserted.row.drive_file_name,
+        lecturerPath: `/d/${inserted.shareToken}`,
       },
       201,
     );

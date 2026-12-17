@@ -15,9 +15,11 @@ import {
 import { useRouter } from "next/navigation";
 import * as React from "react";
 
+import { runAttendanceExport } from "@/components/attendance/async-export-download";
 import { AttendanceMeetingLocationForm } from "@/components/attendance/attendance-meeting-location-form";
 import { AttendanceMeetingTable } from "@/components/attendance/attendance-meeting-table";
 import { AttendanceShareLinkButton } from "@/components/attendance/attendance-share-link";
+import { AttendanceSyncCodeButton } from "@/components/attendance/attendance-sync-code-button";
 import { Alert } from "@/components/ui/alert";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,9 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import type {
   AttendanceMeetingDetail,
@@ -92,6 +97,8 @@ export function AttendanceMeetingDashboard({
   const [refreshError, setRefreshError] = React.useState<string | null>(null);
   const [isChangingLocation, setIsChangingLocation] = React.useState(false);
   const [finalizeOpen, setFinalizeOpen] = React.useState(false);
+  const [bapTopic, setBapTopic] = React.useState("");
+  const [bapNotes, setBapNotes] = React.useState("");
   const pendingRef = React.useRef<string | null>(null);
   const refreshSeqRef = React.useRef(0);
   const isOpen = detail.phase === "open";
@@ -118,46 +125,11 @@ export function AttendanceMeetingDashboard({
     setIsExporting(true);
 
     try {
-      const response = await fetch(`${exportHref}&async=1`);
-
-      if (response.ok && response.status === 202) {
-        const body = (await response.json()) as { data?: { jobId?: string } };
-        const jobId = body.data?.jobId;
-
-        if (!jobId) {
-          throw new Error("Export queue is not available");
-        }
-
-        toast({ title: "Export queued — preparing your file…" });
-
-        for (let attempt = 0; attempt < 15; attempt += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 2_000));
-          const status = await fetch(`/api/exports/${jobId}`);
-          if (!status.ok) continue;
-          const job = (await status.json()) as {
-            data?: { status?: string; downloadUrl?: string | null };
-          };
-
-          if (job.data?.status === "done" && job.data.downloadUrl) {
-            window.open(job.data.downloadUrl, "_blank");
-            return;
-          }
-
-          if (job.data?.status === "failed") {
-            throw new Error("Export failed in the background");
-          }
-        }
-
-        throw new Error("Export is taking longer than expected");
-      }
-
-      if (response.ok) {
-        const blob = await response.blob();
-        window.open(URL.createObjectURL(blob), "_blank");
-        return;
-      }
-
-      throw new Error("Export failed");
+      await runAttendanceExport({
+        href: exportHref,
+        fallbackFilename: () => `meeting-${detail.meetingNumber}.xlsx`,
+        toast,
+      });
     } catch (error) {
       toast({
         variant: "error",
@@ -409,6 +381,35 @@ export function AttendanceMeetingDashboard({
                     Reopening removes only those automatic absences, so a manual
                     correction is never discarded.
                   </DialogDescription>
+                  <div className="mt-4 space-y-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="bap-topic">
+                        Session topic (BAP, optional)
+                      </Label>
+                      <Input
+                        id="bap-topic"
+                        value={bapTopic}
+                        onChange={(event) => setBapTopic(event.target.value)}
+                        placeholder="e.g. Week 5 — Normalization & Indexing"
+                        maxLength={300}
+                        disabled={pending !== null}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="bap-notes">
+                        Teaching notes (optional)
+                      </Label>
+                      <Textarea
+                        id="bap-notes"
+                        value={bapNotes}
+                        onChange={(event) => setBapNotes(event.target.value)}
+                        placeholder="Summary of material covered or follow-ups"
+                        rows={3}
+                        maxLength={2000}
+                        disabled={pending !== null}
+                      />
+                    </div>
+                  </div>
                   <div className="mt-4 flex flex-wrap gap-2">
                     <Button
                       type="button"
@@ -416,7 +417,15 @@ export function AttendanceMeetingDashboard({
                       onClick={() =>
                         void run(
                           "close",
-                          { finalize: true },
+                          {
+                            finalize: true,
+                            ...(bapTopic.trim()
+                              ? { bapTopic: bapTopic.trim() }
+                              : {}),
+                            ...(bapNotes.trim()
+                              ? { bapNotes: bapNotes.trim() }
+                              : {}),
+                          },
                           "Attendance finalized",
                         )
                       }
@@ -523,6 +532,12 @@ export function AttendanceMeetingDashboard({
           </Button>
 
           <AttendanceShareLinkButton
+            sessionId={detail.sessionId}
+            meetingNumber={detail.meetingNumber}
+          />
+
+          <AttendanceSyncCodeButton
+            classSlug={classSlug}
             sessionId={detail.sessionId}
             meetingNumber={detail.meetingNumber}
           />

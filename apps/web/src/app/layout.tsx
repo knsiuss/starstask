@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
+import { headers } from "next/headers";
 import type { ReactNode } from "react";
 
 import { InstallPrompt } from "@/components/pwa/install-prompt";
@@ -7,6 +8,7 @@ import { ServiceWorkerRegistration } from "@/components/pwa/service-worker-regis
 import { PostHogProvider } from "@/components/analytics/posthog-provider";
 import { THEME_BOOT_SCRIPT } from "@/lib/theme";
 import { ToastProvider } from "@/components/ui/toast";
+import { getSessionUser } from "@/lib/auth/session";
 import { getSiteUrl } from "@/lib/env/public";
 
 import "./globals.css";
@@ -72,17 +74,35 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#fafaf8",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#fafaf8" },
+    { media: "(prefers-color-scheme: dark)", color: "#0e1116" },
+  ],
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  const headerList = await headers();
+  const session = await getSessionUser();
+  const cspHeader = headerList.get("content-security-policy");
+  const nonce =
+    headerList.get("x-nonce") ||
+    cspHeader?.match(/nonce-([A-Za-z0-9+/=_-]+)/)?.[1] ||
+    undefined;
+
   return (
     <html
       lang="en"
       suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+        <script
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }}
+        />
       </head>
       <body className={`${inter.variable} min-h-dvh antialiased`}>
         <a
@@ -95,7 +115,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <ToastProvider>
             {children}
             <InstallPrompt />
-            <ServiceWorkerRegistration />
+            <ServiceWorkerRegistration userId={session?.user.id ?? null} />
           </ToastProvider>
         </PostHogProvider>
       </body>
