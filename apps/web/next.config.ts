@@ -18,6 +18,8 @@ const securityHeaders = [
     key: "Strict-Transport-Security",
     value: "max-age=63072000; includeSubDomains; preload",
   },
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
 ];
 
 const nextConfig: NextConfig = {
@@ -27,6 +29,8 @@ const nextConfig: NextConfig = {
   experimental: {
     // Tree-shake icon imports so a page only ships the icons it renders.
     optimizePackageImports: ["lucide-react"],
+    // Lets `next upgrade` carry future security patches across the same major.
+    agentUpgrade: "security",
   },
   // A running dev server locks `.next`, and the sandboxed environment blocks
   // bulk deletes, so a verification build can be pointed at a scratch dir via
@@ -53,10 +57,51 @@ const nextConfig: NextConfig = {
         destination: "/assignments/:id/edit",
         permanent: false,
       },
-      // The workspace home moved from /dashboard to /app.
+      // The workspace home moved from /dashboard to /app, while legacy sub-routes
+      // live at top-level workspace paths. Match specific routes before the catch-all.
       {
         source: "/dashboard",
         destination: "/app",
+        permanent: true,
+      },
+      {
+        source: "/dashboard/review",
+        destination: "/actions",
+        permanent: true,
+      },
+      {
+        source: "/dashboard/schedule",
+        destination: "/schedule",
+        permanent: true,
+      },
+      {
+        source: "/dashboard/sessions",
+        destination: "/sessions",
+        permanent: true,
+      },
+      {
+        source: "/dashboard/leave-requests",
+        destination: "/leave-requests",
+        permanent: true,
+      },
+      {
+        source: "/dashboard/settings/:path*",
+        destination: "/settings/:path*",
+        permanent: true,
+      },
+      {
+        source: "/dashboard/classes/:slug",
+        destination: "/classes/:slug",
+        permanent: true,
+      },
+      {
+        source: "/dashboard/classes/:slug/:rest*",
+        destination: "/classes/:slug/:rest*",
+        permanent: true,
+      },
+      {
+        source: "/app/review",
+        destination: "/actions",
         permanent: true,
       },
       {

@@ -91,7 +91,7 @@ export default async function AdminClassPage({ params }: AdminClassPageProps) {
             <Link href={`/classes/${found.slug}`}>Public page</Link>
           </Button>
           <Button asChild>
-            <Link href={`/app/classes/${found.slug}/manage`}>
+            <Link href={`/classes/${found.slug}/manage`}>
               <ClipboardCheck
                 aria-hidden="true"
                 className="h-4 w-4"
@@ -102,7 +102,7 @@ export default async function AdminClassPage({ params }: AdminClassPageProps) {
         </div>
       </header>
 
-      <dl className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <dl className="mt-6 grid grid-cols-4 gap-1.5 sm:gap-3">
         <Count
           label="Members"
           value={counts.members}

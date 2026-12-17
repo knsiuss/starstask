@@ -19,8 +19,11 @@ import type {
   ClassSubjectWithTaskCount,
 } from "@starstask/contracts";
 
+import { isLecturer } from "@/lib/auth/lecturer";
+import { getSessionUser } from "@/lib/auth/session";
 import { DataAccessError, type PaginatedResult } from "@/lib/db/assignments";
 import { fetchAllRows } from "@/lib/db/fetch-all";
+import { getCached } from "@/lib/cache/redis-cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { Database } from "@/types/database";
 
@@ -87,7 +90,12 @@ export type ClassMemberView = {
   /** Short self-introduction; null when the member has not written one. */
   bio: string | null;
   joined_via:
-    "invitation" | "admin_assignment" | "platform_assignment" | "name_match";
+    | "invitation"
+    | "admin_assignment"
+    | "platform_assignment"
+    | "lecturer_assignment"
+    | "name_match"
+    | "student_created";
   joined_at: string;
   is_admin: boolean;
 };
@@ -454,28 +462,69 @@ const CLASS_DIRECTORY_LIMIT = 100;
  * caller's rows, so a different user's classes never reach this function even
  * if a userId is passed in from the client.
  */
-export async function listMyClassDirectory(
+export const listMyClassDirectory = cache(async function listMyClassDirectory(
   userId: string,
 ): Promise<ClassDirectoryItem[]> {
   const supabase = await createSupabaseServerClient();
 
-  const { data, error } = await supabase
-    .from("class_members")
-    .select(
-      `joined_at,
-       classes!class_members_class_id_fkey ( id, slug, name, class_code, description, course_name, institution, lecturer_name, semester, academic_year, status, archived_at )`,
-    )
-    .eq("user_id", userId)
-    .order("joined_at", { ascending: false })
-    .limit(CLASS_DIRECTORY_LIMIT);
+  const [memberResult, adminResult] = await Promise.all([
+    supabase
+      .from("class_members")
+      .select(
+        `joined_at,
+         classes!class_members_class_id_fkey ( id, slug, name, class_code, description, course_name, institution, lecturer_name, semester, academic_year, status, archived_at )`,
+      )
+      .eq("user_id", userId)
+      .order("joined_at", { ascending: false })
+      .limit(CLASS_DIRECTORY_LIMIT),
+    supabase
+      .from("class_admins")
+      .select("class_id, assigned_at")
+      .eq("user_id", userId)
+      .order("assigned_at", { ascending: false })
+      .limit(CLASS_DIRECTORY_LIMIT),
+  ]);
 
-  if (error) {
-    throw new DataAccessError("Could not load your classes", error.code);
+  if (memberResult.error || adminResult.error) {
+    throw new DataAccessError(
+      "Could not load your classes",
+      memberResult.error?.code ?? adminResult.error?.code,
+    );
   }
 
-  const memberships = (data ?? []).flatMap((row) =>
+  const memberships = (memberResult.data ?? []).flatMap((row) =>
     row.classes ? [{ ...row.classes, joined_at: row.joined_at }] : [],
   );
+
+  const memberClassIds = new Set(memberships.map((m) => m.id));
+  const missingAdminRows = (adminResult.data ?? []).filter(
+    (row) => !memberClassIds.has(row.class_id),
+  );
+
+  if (missingAdminRows.length > 0) {
+    const missingIds = missingAdminRows.map((row) => row.class_id);
+    const assignedAtById = new Map(
+      missingAdminRows.map((row) => [row.class_id, row.assigned_at]),
+    );
+
+    const { data: extraClasses, error: extraError } = await supabase
+      .from("classes")
+      .select(
+        "id, slug, name, class_code, description, course_name, institution, lecturer_name, semester, academic_year, status, archived_at",
+      )
+      .in("id", missingIds);
+
+    if (extraError) {
+      throw new DataAccessError("Could not load your classes", extraError.code);
+    }
+
+    for (const cls of extraClasses ?? []) {
+      memberships.push({
+        ...cls,
+        joined_at: assignedAtById.get(cls.id) ?? cls.archived_at ?? "",
+      });
+    }
+  }
 
   if (memberships.length === 0) {
     return [];
@@ -511,7 +560,7 @@ export async function listMyClassDirectory(
     member_count: memberCounts.get(membership.id) ?? 0,
     admin_name: adminNames.get(membership.id) ?? null,
   }));
-}
+});
 
 /** One request per class, matching the dashboard's exact-count approach. */
 async function countPublishedAssignmentsByClass(
@@ -593,6 +642,14 @@ export const getClassRole = cache(async function getClassRole(
 export async function listClassMembers(
   classId: string,
 ): Promise<ClassMemberView[]> {
+  // Memberships change rarely; a 60-second cache removes three queries from
+  // every roster view. New joins surface within a minute like everywhere else.
+  return getCached(`class-members:${classId}`, 60, () =>
+    loadClassMembers(classId),
+  );
+}
+
+async function loadClassMembers(classId: string): Promise<ClassMemberView[]> {
   const supabase = await createSupabaseServerClient();
 
   const data = await fetchAllRows(
@@ -1104,6 +1161,15 @@ export async function listClassSubjectsByIds(
   }));
 }
 
+/** Lecturers only see courses they teach; other callers keep the full list. */
+async function getLecturerSubjectFilter(): Promise<string | null | undefined> {
+  if (!(await isLecturer())) {
+    return undefined;
+  }
+
+  return (await getSessionUser())?.user.id ?? null;
+}
+
 /**
  * Active courses of several classes in a single query.
  *
@@ -1114,18 +1180,24 @@ export async function listActiveCoursesByClass(
   classIds: string[],
 ): Promise<Map<string, ClassCourseSummary[]>> {
   const courses = new Map<string, ClassCourseSummary[]>();
+  const lecturerUserId = await getLecturerSubjectFilter();
 
-  if (classIds.length === 0) {
+  if (classIds.length === 0 || lecturerUserId === null) {
     return courses;
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase
+  let query = supabase
     .from("class_subjects")
     .select("id, class_id, name, code")
     .in("class_id", classIds)
-    .eq("status", "active")
-    .order("created_at", { ascending: true });
+    .eq("status", "active");
+
+  if (lecturerUserId) {
+    query = query.eq("lecturer_user_id", lecturerUserId);
+  }
+
+  const { data, error } = await query.order("created_at", { ascending: true });
 
   if (error) {
     throw new DataAccessError("Could not load class courses", error.code);
@@ -1144,6 +1216,11 @@ export async function listClassSubjects(
   classId: string,
   options?: { includeArchived?: boolean },
 ): Promise<ClassSubjectWithTaskCount[]> {
+  const lecturerUserId = await getLecturerSubjectFilter();
+  if (lecturerUserId === null) {
+    return [];
+  }
+
   const supabase = await createSupabaseServerClient();
 
   let query = supabase
@@ -1152,6 +1229,10 @@ export async function listClassSubjects(
       "id, class_id, course_id, name, code, description, lecturer_name, status, created_at, updated_at",
     )
     .eq("class_id", classId);
+
+  if (lecturerUserId) {
+    query = query.eq("lecturer_user_id", lecturerUserId);
+  }
 
   if (!options?.includeArchived) {
     query = query.eq("status", "active");
@@ -1165,7 +1246,9 @@ export async function listClassSubjects(
 
   const subjects = data ?? [];
 
-  if (subjects.length === 0) {
+  // The class-row fallback would expose a catalogue nobody assigned to this
+  // lecturer, so it only applies to callers without a subject filter.
+  if (subjects.length === 0 && !lecturerUserId) {
     const classRow = await getClassById(classId);
     if (classRow) {
       const taskCount = await countPublishedAssignmentsByClass([classId]);

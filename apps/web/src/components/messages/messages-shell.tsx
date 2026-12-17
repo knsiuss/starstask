@@ -2,9 +2,11 @@
 
 import { MessageCircleHeart, PencilLine } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useCallback, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
 
 import { ConversationListPanel } from "@/components/messages/conversation-list-panel";
+import { Button } from "@/components/ui/button";
 import type { ConversationRow } from "@/lib/db/direct-messages";
 import { cn } from "@/lib/utils/cn";
 
@@ -46,9 +48,18 @@ type Props = {
 };
 
 export function MessagesShell({ conversations, myUserId, className }: Props) {
+  const router = useRouter();
   const [selected, setSelected] = useState<ConversationRow | null>(null);
   const [composing, setComposing] = useState(false);
   const [onlineIds, setOnlineIds] = useState<Set<string>>(() => new Set());
+
+  // Sidebar preview/unread counts refresh from the server (source of truth)
+  // so new messages appear without opening the chat. ChatPane's realtime
+  // subscription already calls router.refresh() while a chat is open.
+  useEffect(() => {
+    const timer = window.setInterval(() => router.refresh(), 30000);
+    return () => window.clearInterval(timer);
+  }, [router]);
 
   const handleSelect = useCallback((conversation: ConversationRow) => {
     setComposing(false);
@@ -125,17 +136,17 @@ export function MessagesShell({ conversations, myUserId, className }: Props) {
             <p className="text-muted-foreground mt-1.5 max-w-xs text-sm leading-relaxed">
               Select a conversation to start chatting with your classmates.
             </p>
-            <button
+            <Button
               type="button"
               onClick={() => setComposing(true)}
-              className="bg-accent hover:bg-accent-hover mt-5 inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+              className="mt-5"
             >
               <PencilLine
                 aria-hidden="true"
                 className="h-4 w-4"
               />
               New Message
-            </button>
+            </Button>
           </div>
         )}
       </section>

@@ -2,11 +2,26 @@ packages:
   - "apps/*"
   - "packages/*"
 allowBuilds:
-  '@firebase/util': true
+  "@firebase/util": true
   core-js: true
   esbuild: true
   protobufjs: true
+  workerd: true
 minimumReleaseAgeExclude:
   - "@types/node@26.6.6"
   - lucide-react@1.63.0
   - unpdf@2.0.0
+overrides:
+  bl: ^4.0.3
+  uuid: ^11.1.1
+  fast-csv: ^4.3.6
+  glob: ^14.0.2
+  minimatch: ^11.0.1
+
+# picomatch <=4.0.7 has a high-severity ReDoS advisory, but no patched
+# release exists yet (4.0.8 is unpublished). It only reaches us through
+# @sentry/nextjs -> @rollup/plugin-commonjs, a build-time tool that never
+# runs on user input. Drop this entry once picomatch 4.0.8 ships.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-fc5q-39xc-vjpf

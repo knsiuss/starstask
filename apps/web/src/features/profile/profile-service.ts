@@ -9,7 +9,7 @@ import type {
 import { ApiError } from "@/lib/api/errors";
 import { DataAccessError } from "@/lib/db/assignments";
 import {
-  joinClassByName,
+  joinOrCreateClass,
   setMyAvatarUrl,
   updateMyProfile,
 } from "@/lib/db/profiles";
@@ -148,19 +148,22 @@ export async function saveOnboardingProfile(
   input: ProfileOnboardingInput,
   avatar: File | null,
 ): Promise<SaveOnboardingResult> {
-  const session = await requireSession();
+  // Session and avatar writes also raise DataAccessError; map them here so the
+  // route never leaks an opaque 500 for a database failure.
+  const session = await requireSession().catch((error) => {
+    throw toClassApiError(error, "Could not load your session. Try again.");
+  });
 
   if (avatar) {
-    await storeAvatar(session.user.id, avatar);
+    await storeAvatar(session.user.id, avatar).catch((error) => {
+      throw toClassApiError(error, "Could not save your profile. Try again.");
+    });
   }
 
-  try {
-    const profile = await updateMyProfile(input);
-    const classJoin = input.className
-      ? await joinClassByName(input.className)
-      : null;
+  let profile: Awaited<ReturnType<typeof updateMyProfile>>;
 
-    return { profile, classJoin };
+  try {
+    profile = await updateMyProfile(input);
   } catch (error) {
     // A duplicate NIM is the only uniqueness rule this write can break; the
     // database is the source of truth, so a race is reported the same way.
@@ -171,5 +174,15 @@ export async function saveOnboardingProfile(
     }
 
     throw toClassApiError(error, "Could not save your profile. Try again.");
+  }
+
+  try {
+    const classJoin = input.className
+      ? await joinOrCreateClass(input.className)
+      : null;
+
+    return { profile, classJoin };
+  } catch (error) {
+    throw toClassApiError(error, "Could not join your class. Try again.");
   }
 }

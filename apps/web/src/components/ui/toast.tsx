@@ -165,7 +165,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         aria-live="polite"
         aria-atomic="false"
         // Sits above the mobile tab bar so feedback never hides a control.
-        className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] flex flex-col items-center gap-2 px-4 lg:bottom-6"
+        className="pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-[60] flex flex-col items-center gap-2 px-4 lg:bottom-6"
       >
         {toasts
           .slice()
@@ -216,7 +216,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => dismiss(item.id)}
                   aria-label="Dismiss notification"
-                  className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-accent -mt-1 -mr-1 rounded-md p-1 focus-visible:outline-2 focus-visible:outline-offset-2"
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-accent -mt-1 -mr-1 cursor-pointer rounded-md p-1 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
                 >
                   <X
                     aria-hidden="true"

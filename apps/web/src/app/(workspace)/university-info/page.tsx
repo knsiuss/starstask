@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+
+import { isSafeHttpUrl } from "@starstask/contracts";
 
 import { Badge } from "@/components/ui/badge";
 import { TabStrip } from "@/components/ui/tab-strip";
@@ -29,7 +30,12 @@ export const metadata: Metadata = {
 };
 
 type PageProps = {
-  searchParams: Promise<{ program?: string; q?: string; from?: string; to?: string }>;
+  searchParams: Promise<{
+    program?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+  }>;
 };
 
 const KIND_LABELS: Record<PluginEvent["kind"], string> = {
@@ -39,19 +45,19 @@ const KIND_LABELS: Record<PluginEvent["kind"], string> = {
 };
 
 function SourceLink({ event }: { event: PluginEvent }) {
-  if (!event.sourceUrl) {
+  if (!event.sourceUrl || !isSafeHttpUrl(event.sourceUrl)) {
     return null;
   }
 
   return (
-    <Link
+    <a
       href={event.sourceUrl}
       target="_blank"
-      rel="noreferrer"
-      className="text-accent text-xs underline-offset-2 hover:underline"
+      rel="noopener noreferrer"
+      className="text-accent focus-visible:outline-accent rounded-sm text-xs underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
     >
       Sumber resmi
-    </Link>
+    </a>
   );
 }
 
@@ -64,9 +70,7 @@ export default async function UniversityInfoPage({ searchParams }: PageProps) {
 
   const myProfile = session ? await getMyProfile().catch(() => null) : null;
 
-  if (
-    !(await isUnpamMember(session?.user.id ?? null, myProfile?.university))
-  ) {
+  if (!(await isUnpamMember(session?.user.id ?? null, myProfile?.university))) {
     notFound();
   }
 
@@ -74,9 +78,7 @@ export default async function UniversityInfoPage({ searchParams }: PageProps) {
   // Auto program dari academic unit bila ?program= tidak diisi (personalization).
   const autoProgram = await getMyProgramId(session?.user.id ?? null);
   const program: ProgramId =
-    params.program != null
-      ? parseProgramParam(params.program)
-      : autoProgram;
+    params.program != null ? parseProgramParam(params.program) : autoProgram;
 
   // DB dulu (persisted via cron), fallback live fetch. DB = offline + bisa search.
   const persisted = await getPersistedUnpamEvents();
@@ -101,7 +103,10 @@ export default async function UniversityInfoPage({ searchParams }: PageProps) {
         </p>
       </header>
 
-      <form method="get" className="flex flex-wrap gap-2">
+      <form
+        method="get"
+        className="flex flex-wrap gap-2"
+      >
         <input
           name="q"
           defaultValue={params.q ?? ""}

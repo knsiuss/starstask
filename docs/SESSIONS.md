@@ -120,7 +120,9 @@ event.
 
 No new global role was introduced. The existing `class_admins` table already
 represents "the people who run this class" — the student class admin, or ketua
-kelas. There is no lecturer account, so session management reuses that role.
+kelas. The lecturer persona (added later, see CLASSES.md) scopes access to classes its
+holder administers on StarsTask; session management does not treat it as a separate
+authority, so this table reuses `class_admins`.
 
 | Actor                     | Read                                           | Create / edit / change status | RSVP     |
 | ------------------------- | ---------------------------------------------- | ----------------------------- | -------- |
@@ -407,6 +409,14 @@ An attendance meeting is a `discussion_sessions` row with `subject_id` and
   finalization or manually), `not_recorded` (opened but not finalized, and no
   row), and not applicable (a member who joined after the meeting, or a meeting
   that was never opened). A meeting never becomes absent while it is open.
+- **Not recorded becomes absent.** Finalization writes a `system` absence for every
+  member without a record, but the status the sheet, the meeting header, and every
+  export report only becomes `A` once that row is more than an hour old: inside the
+  hour it is a pending record, and the lecturer can still record a late arrival.
+  `class_attendance_recap`, `attendance_meeting_roster`, and
+  `class_attendance_meeting_list` apply the same rule, so the matrix and the meeting
+  counters cannot disagree. `buildAttendanceRecap` keeps the same window as a second
+  guard for callers holding older rows.
 - **Check-in.** The student enters their full name and NIM. The server compares
   those against the verified profile and the roster, requires class membership,
   checks the window and the accuracy ceiling, and computes the haversine
@@ -419,6 +429,9 @@ An attendance meeting is a `discussion_sessions` row with `subject_id` and
 - **Roster.** The master roster is every active class member, sorted
   case-insensitively by full name (Indonesian collation) and then NIM, including
   students who never attended. It is never derived from check-in rows alone.
+  Lecturers and university admins of the class university are staff, not students:
+  they never appear in the roster, the recap, or the meeting counters, and the
+  check-in guard rejects them on every path (direct, offline replay, legacy).
 - **Admin view.** The class Attendance tab lists meetings with live counts and
   links to a per-meeting dashboard. The dashboard polls every 20 seconds while
   open and shows the roster, distance, accuracy, status, and failed verification

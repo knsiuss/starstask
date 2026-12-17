@@ -750,7 +750,9 @@ header, filters, print titles, and the status legend.
 Download the semester matrix, named
 `{CLASS}_{SUBJECT}_Attendance_Recap_{YEAR}.xlsx`. One column per meeting with
 `P/L/I/A/NR/—`, then present/late/excused/absent/NR totals and a numeric attendance
-percentage. `NR` is never exported as `A`. Unopened meetings are excluded.
+percentage. Sessions that were never opened are excluded, and the absence written at
+finalization stays `NR` for one hour: after that hour it is exported as `A`. See
+`docs/SESSIONS.md` for the policy.
 
 ### `GET /api/classes/[slug]/attendance/exports/checklist?subjectId=…`
 

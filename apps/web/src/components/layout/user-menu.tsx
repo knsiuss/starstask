@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
+import { wipeOfflineStorage } from "@/components/pwa/account-wipe";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,18 +44,29 @@ export function UserMenu({
   // no server component rendered for the signed-in viewer survives.
   const router = useRouter();
   const signOut = () => {
+    // Start the wipe immediately so it overlaps the signout request; the
+    // navigation waits for it so a shared device never renders the next
+    // session with leftover offline data. wipeOfflineStorage never throws —
+    // the .then(navigate, navigate) pair is belt-and-braces so a wipe
+    // failure can never block sign-out or surface as an unhandled rejection.
+    const wiped = wipeOfflineStorage();
+
+    const navigate = () => {
+      router.push("/");
+      router.refresh();
+    };
+
     void fetch("/api/auth/signout", { method: "POST" })
       .catch(() => null)
       .finally(() => {
-        router.push("/");
-        router.refresh();
+        void wiped.then(navigate, navigate);
       });
   };
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="hover:bg-muted focus-visible:outline-accent flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2"
+        className="hover:bg-muted focus-visible:outline-accent flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
         // Without an avatar the fallback renders the initials as visible text,
         // so they are part of the accessible name too (WCAG 2.5.3).
         aria-label={

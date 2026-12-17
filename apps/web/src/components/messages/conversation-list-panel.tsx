@@ -1,6 +1,20 @@
 "use client";
 
-import { CircleUserRound, PencilLine, Plus, Search, X } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  BellOff,
+  BellRing,
+  CircleUserRound,
+  Ellipsis,
+  MailOpen,
+  PencilLine,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
 import { PresenceDot } from "@/components/messages/presence-dot";
@@ -27,14 +41,48 @@ export function ConversationListPanel({
   onCompose,
 }: Props) {
   const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<"all" | "archived">("all");
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const viewportRef = useRef<HTMLDivElement>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter((c) => c.otherName.toLowerCase().includes(q));
-  }, [conversations, query]);
+    const inTab = conversations.filter((c) =>
+      tab === "archived" ? c.isArchived : !c.isArchived,
+    );
+    if (!q) return inTab;
+    return inTab.filter((c) => c.otherName.toLowerCase().includes(q));
+  }, [conversations, query, tab]);
+
+  async function setPref(
+    conversation: ConversationRow,
+    body: Record<string, unknown>,
+  ): Promise<void> {
+    setMenuFor(null);
+    setError(null);
+
+    try {
+      const response = await fetch(
+        `/api/dm/conversations/${conversation.id}/prefs`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+
+      if (!response.ok) {
+        setError("Could not update conversation preferences.");
+        return;
+      }
+
+      window.location.reload();
+    } catch {
+      setError("Could not update conversation preferences.");
+    }
+  }
 
   const stories = useMemo(
     () => (conversations ?? []).filter((c) => !c.isGroup).slice(0, 8),
@@ -58,7 +106,7 @@ export function ConversationListPanel({
           type="button"
           aria-label="New message"
           onClick={onCompose}
-          className="text-muted-foreground hover:text-foreground flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2"
+          className="text-muted-foreground hover:text-foreground hover:bg-muted flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-9 sm:w-9"
         >
           <PencilLine
             aria-hidden="true"
@@ -85,7 +133,7 @@ export function ConversationListPanel({
               type="button"
               aria-label="Clear search"
               onClick={() => setQuery("")}
-              className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full transition-colors"
+              className="text-muted-foreground hover:text-foreground absolute top-1/2 right-1 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full transition-colors sm:right-2 sm:h-7 sm:w-7"
             >
               <X
                 aria-hidden="true"
@@ -94,6 +142,34 @@ export function ConversationListPanel({
             </button>
           ) : null}
         </label>
+        <div
+          className="mt-3 flex gap-2"
+          role="tablist"
+          aria-label="Conversation filter"
+        >
+          {(
+            [
+              { key: "all", label: "All" },
+              { key: "archived", label: "Archived" },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.key}
+              onClick={() => setTab(item.key)}
+              className={cn(
+                "min-h-10 rounded-full px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-0 sm:px-3 sm:py-1.5",
+                tab === item.key
+                  ? "bg-accent text-white"
+                  : "bg-muted text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {stories.length > 0 ? (
@@ -120,7 +196,7 @@ export function ConversationListPanel({
                 key={story.id}
                 className="flex shrink-0 flex-col items-center"
               >
-                <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-accent via-accent-hover to-band text-sm font-semibold text-white ring-2 ring-accent ring-offset-2 ring-offset-white">
+                <span className="bg-accent-soft text-accent ring-accent ring-offset-surface relative flex h-14 w-14 items-center justify-center rounded-full text-sm font-semibold ring-2 ring-offset-2">
                   <CircleUserRound
                     aria-hidden="true"
                     className="h-6 w-6 opacity-70"
@@ -146,6 +222,14 @@ export function ConversationListPanel({
         role="listbox"
         aria-label="Conversations"
       >
+        {error ? (
+          <p
+            role="alert"
+            className="text-destructive px-3 pb-2 text-xs"
+          >
+            {error}
+          </p>
+        ) : null}
         {total === 0 ? (
           <p className="text-muted-foreground px-2 py-10 text-center text-sm">
             {query
@@ -158,12 +242,8 @@ export function ConversationListPanel({
               const rowIndex = startIndex + index;
               const active = conversation.id === selectedId;
               return (
-                <button
+                <div
                   key={conversation.id}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  onClick={() => onSelect(conversation)}
                   style={{
                     transform: `translateY(${rowIndex * ROW_HEIGHT}px)`,
                     position: "absolute",
@@ -173,48 +253,168 @@ export function ConversationListPanel({
                     height: ROW_HEIGHT,
                   }}
                   className={cn(
-                    "flex w-full items-center gap-3 rounded-xl px-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2",
+                    "relative flex w-full items-center gap-2 rounded-xl px-3 transition-colors",
                     active
                       ? "bg-accent-soft dark:bg-accent-soft/40"
                       : "hover:bg-muted/60",
                   )}
                 >
-                  <span className="relative shrink-0">
-                    <span className="from-accent to-accent-hover flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br text-sm font-semibold text-white">
-                      {initials(conversation.otherName)}
-                    </span>
-                    <PresenceDot
-                      online={onlineIds.has(conversation.otherUserId)}
-                    />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-sm font-semibold">
-                        {conversation.otherName}
-                      </span>
-                      <span
-                        className={cn(
-                          "shrink-0 text-[11px]",
-                          active
-                            ? "text-accent dark:text-accent"
-                            : "text-muted-foreground",
-                        )}
-                      >
-                        {formatRowTime(conversation.lastAt)}
-                      </span>
-                    </span>
-                    <span className="mt-0.5 flex items-center justify-between gap-2">
-                      <span className="text-muted-foreground truncate text-xs">
-                        {conversation.lastMessage ?? "Encrypted"}
-                      </span>
-                      {conversation.unread ? (
-                        <span className="bg-accent flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white">
-                          1
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => onSelect(conversation)}
+                    className="flex h-full min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+                  >
+                    <span className="relative shrink-0">
+                      {conversation.otherAvatarUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element -- user avatar URL
+                        <img
+                          src={conversation.otherAvatarUrl}
+                          alt=""
+                          className="h-12 w-12 rounded-full object-cover"
+                        />
+                      ) : (
+                        <span className="bg-accent-soft text-accent flex h-12 w-12 items-center justify-center rounded-full text-sm font-semibold">
+                          {initials(conversation.otherName)}
                         </span>
-                      ) : null}
+                      )}
+                      <PresenceDot
+                        online={onlineIds.has(conversation.otherUserId)}
+                      />
                     </span>
-                  </span>
-                </button>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold">
+                            {conversation.otherName}
+                          </span>
+                          {conversation.isPinned ? (
+                            <Pin
+                              aria-label="Pinned"
+                              className="text-muted-foreground h-3.5 w-3.5 shrink-0"
+                            />
+                          ) : null}
+                          {conversation.isMuted ? (
+                            <BellOff
+                              aria-label="Muted"
+                              className="text-muted-foreground h-3.5 w-3.5 shrink-0"
+                            />
+                          ) : null}
+                        </span>
+                        <span
+                          className={cn(
+                            "shrink-0 text-[11px]",
+                            active
+                              ? "text-accent dark:text-accent"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          {formatRowTime(conversation.lastAt)}
+                        </span>
+                      </span>
+                      <span className="mt-0.5 flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground truncate text-xs">
+                          {conversation.lastMessage ?? "Encrypted"}
+                        </span>
+                        {conversation.unreadCount > 0 ? (
+                          <span className="bg-accent flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white">
+                            {conversation.unreadCount > 99
+                              ? "99+"
+                              : conversation.unreadCount}
+                          </span>
+                        ) : null}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Conversation actions"
+                    aria-haspopup="menu"
+                    aria-expanded={menuFor === conversation.id}
+                    onClick={() =>
+                      setMenuFor(
+                        menuFor === conversation.id ? null : conversation.id,
+                      )
+                    }
+                    className="text-muted-foreground hover:text-foreground flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+                  >
+                    <Ellipsis
+                      aria-hidden="true"
+                      className="h-4 w-4"
+                    />
+                  </button>
+                  {menuFor === conversation.id ? (
+                    <div
+                      role="menu"
+                      aria-label="Conversation actions"
+                      className="bg-surface border-border absolute top-full right-3 z-20 mt-1 flex flex-col rounded-xl border p-1 shadow-lg"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="hover:bg-muted flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs"
+                        onClick={() =>
+                          void setPref(conversation, {
+                            pinned: !conversation.isPinned,
+                          })
+                        }
+                      >
+                        {conversation.isPinned ? (
+                          <PinOff className="h-4 w-4" />
+                        ) : (
+                          <Pin className="h-4 w-4" />
+                        )}
+                        {conversation.isPinned ? "Unpin" : "Pin"}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="hover:bg-muted flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs"
+                        onClick={() =>
+                          void setPref(conversation, {
+                            muted: !conversation.isMuted,
+                          })
+                        }
+                      >
+                        {conversation.isMuted ? (
+                          <BellRing className="h-4 w-4" />
+                        ) : (
+                          <BellOff className="h-4 w-4" />
+                        )}
+                        {conversation.isMuted ? "Unmute" : "Mute"}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="hover:bg-muted flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs"
+                        onClick={() =>
+                          void setPref(conversation, {
+                            archived: !conversation.isArchived,
+                          })
+                        }
+                      >
+                        {conversation.isArchived ? (
+                          <ArchiveRestore className="h-4 w-4" />
+                        ) : (
+                          <Archive className="h-4 w-4" />
+                        )}
+                        {conversation.isArchived ? "Unarchive" : "Archive"}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="hover:bg-muted flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs"
+                        onClick={() =>
+                          void setPref(conversation, { unread: true })
+                        }
+                      >
+                        <MailOpen className="h-4 w-4" />
+                        Mark as unread
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               );
             })}
           </div>

@@ -472,9 +472,12 @@ describe("semester recap workbook", () => {
 
     const citra = rowValues(sheet, dataRow + 2, width);
     expect(citra.slice(0, 3)).toEqual([3, "221003", "Citra Dewi"]);
-    // Not recorded is NR and must never be exported as an absence.
-    expect(citra.slice(3, 5)).toEqual(["NR", "NR"]);
-    expect(citra.slice(5)).toEqual([0, 0, 0, 0, 0, 0]);
+    // Meetings were finalized months ago, so NR counts as absent (no-show)
+    // per the recap policy: NR older than an hour after finalization counts
+    // as absent, matching buildAttendanceRecap. The sheet shows that same
+    // effective status, so the row and the totals agree.
+    expect(citra.slice(3, 5)).toEqual(["A", "A"]);
+    expect(citra.slice(5)).toEqual([0, 0, 0, 2, 0, 0]);
 
     const percentageCell = sheet.getRow(dataRow).getCell(width);
     expect(percentageCell.numFmt).toBe('0.0"%"');
@@ -539,5 +542,41 @@ describe("manual checklist workbook", () => {
 
     expect(reference.slice(0, 3)).toEqual([1, "221001", "Ani Putri"]);
     expect(reference.slice(3)).toEqual(["P", "A"]);
+  });
+
+  it("renders buildRecapWorkbook with brandingEnabled without merge collision", async () => {
+    const recap = recapFixture();
+    const bytes = await buildRecapWorkbook(recap, context, [], {
+      branding: {
+        universityName: "Universitas Pamulang",
+        universityShortName: "UNPAM",
+        universityTagline: "Berbagi Untuk Negeri",
+        faculty: "Fakultas Ilmu Komputer",
+        department: "Teknik Informatika",
+        studyProgram: "S1 Teknik Informatika",
+        address: "Jl. Surya Kencana No. 1",
+        city: "Tangerang Selatan",
+        officialWebsite: "https://unpam.ac.id",
+        officialEmail: "info@unpam.ac.id",
+        contactNumber: "021-7412566",
+        documentTitle: "Rekapitulasi Kehadiran Mahasiswa",
+        footerText: null,
+        productName: "Aphelion",
+        productTagline: "Academic Productivity",
+        productLogoUrl: "/aphelion-logo.png",
+        productFooter: "StarsTask",
+        brandingEnabled: true,
+        passingThreshold: 75,
+        universityLogoUrl: "",
+      },
+    });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes.buffer as ArrayBuffer);
+
+    const sheet = requireSheet(workbook, "Summary");
+    expect(sheet.getRow(5).getCell(1).value).toBe(
+      "Rekapitulasi Kehadiran Mahasiswa",
+    );
+    expect(sheet.getRow(7).getCell(1).value).toContain("IMK");
   });
 });

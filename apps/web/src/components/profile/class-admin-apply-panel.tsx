@@ -58,7 +58,9 @@ export function ClassAdminApplyPanel({
         <div>
           <p className="text-sm font-medium">Claim a class</p>
           <p className="text-muted-foreground mt-0.5 text-xs">
-            Access is granted immediately. Up to 5 representatives per class.
+            Only for a class that has no representative yet: the first one
+            claims it directly. After that, ask an existing representative to
+            appoint you.
           </p>
         </div>
         <Button

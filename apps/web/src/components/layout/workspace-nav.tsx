@@ -1,126 +1,25 @@
-"use client";
+﻿"use client";
 
-import {
-  CalendarDays,
-  ClipboardList,
-  Compass,
-  GraduationCap,
-  LayoutDashboard,
-  ListChecks,
-  MessageSquare,
-  MessagesSquare,
-  Settings,
-  ShieldCheck,
-  UserCheck,
-  UserRound,
-  Building2,
-  Loader2,
-  type LucideIcon,
-} from "lucide-react";
-import Link, { useLinkStatus } from "next/link";
+import { type LucideIcon } from "lucide-react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import {
+  ACCOUNT_ITEMS,
+  LEADER_ITEMS,
+  STUDY_ITEMS,
+  TEACHING_ITEMS,
+  UNIVERSITY_ITEMS,
+  getActiveNavHref,
+  type NavItem,
+} from "@/components/layout/workspace-nav-items";
 import { cn } from "@/lib/utils/cn";
-
-type NavItem = {
-  href: string;
-  label: string;
-  icon: LucideIcon;
-  requiresAuth?: boolean;
-};
-
-const STUDY_ITEMS: NavItem[] = [
-  {
-    href: "/app",
-    label: "Dashboard",
-    icon: LayoutDashboard,
-    requiresAuth: true,
-  },
-  { href: "/assignments", label: "Assignments", icon: Compass },
-  { href: "/classes", label: "My Classes", icon: GraduationCap },
-  {
-    href: "/attendance",
-    label: "Attendance",
-    icon: UserCheck,
-    requiresAuth: true,
-  },
-  { href: "/schedule", label: "Schedule", icon: CalendarDays },
-  {
-    href: "/leave-requests",
-    label: "Absence Requests",
-    icon: ClipboardList,
-    requiresAuth: true,
-  },
-  {
-    href: "/messages",
-    label: "Messages",
-    icon: MessagesSquare,
-    requiresAuth: true,
-  },
-];
-
-/**
- * Leader destinations render only for users who administer at least one class.
- * The flag is cosmetic; /app/actions re-checks every class role on load.
- */
-const LEADER_ITEMS: NavItem[] = [
-  {
-    href: "/app/actions",
-    label: "Action center",
-    icon: ListChecks,
-    requiresAuth: true,
-  },
-];
-
-/**
- * Notifications and Google Calendar are deliberately absent: the topbar bell
- * owns notifications, and the calendar connection lives under Schedule and
- * Settings. A second sidebar destination would only duplicate them.
- */
-/**
- * University Info hanya muncul untuk pengguna yang terhubung ke kampus
- * dengan plugin aktif (mis. UNPAM). Flag dari server/layout; default false
- * berarti menu tidak dirender sama sekali.
- */
-const UNIVERSITY_ITEMS: NavItem[] = [
-  {
-    href: "/university-info",
-    label: "University Info",
-    icon: Building2,
-  },
-];
-
-const ACCOUNT_ITEMS: NavItem[] = [
-  {
-    href: "/settings/profile",
-    label: "Profile",
-    icon: UserRound,
-    requiresAuth: true,
-  },
-  {
-    href: "/settings/notifications",
-    label: "Settings",
-    icon: Settings,
-    requiresAuth: true,
-  },
-  {
-    href: "/settings/security",
-    label: "Security & Privacy",
-    icon: ShieldCheck,
-    requiresAuth: true,
-  },
-  {
-    href: "/settings/feedback",
-    label: "Feedback",
-    icon: MessageSquare,
-    requiresAuth: true,
-  },
-];
-
 type WorkspaceNavProps = {
   isAuthenticated: boolean;
   /** Renders the Action center; true only for users leading a class. */
   isClassAdmin?: boolean;
+  /** Renders the Teaching section first; true only for verified lecturers. */
+  isLecturer?: boolean;
   /** Icon-only rendering for the collapsed desktop sidebar. */
   compact?: boolean;
   /** Menampilkan section University Info (UNPAM/FTI). */
@@ -130,33 +29,40 @@ type WorkspaceNavProps = {
 };
 
 /**
- * Student navigation.
+ * Role-aware workspace navigation.
  *
- * Class admins gain the leader section and management actions inside My
- * Classes. Platform and developer consoles deliberately have their own shells
- * and navigation; access is still enforced server-side on every console route.
+ * A lecturer sees only the Teaching section (plus Campus/Account when enabled)
+ * without the default "My studies" section; `/app?view=student` remains
+ * available as an escape hatch. Class admins gain the leader section and
+ * management actions inside My Classes. Platform and developer consoles
+ * deliberately have their own shells; access is still enforced server-side on
+ * every console route.
  */
 export function WorkspaceNav({
   isAuthenticated,
   isClassAdmin = false,
+  isLecturer = false,
   compact = false,
   showUniversityInfo = false,
   onNavigate,
 }: WorkspaceNavProps) {
   const pathname = usePathname();
+  const studyItems = isLecturer ? [] : STUDY_ITEMS;
 
   const items = [
-    ...STUDY_ITEMS,
-    ...(isClassAdmin ? LEADER_ITEMS : []),
+    ...(isLecturer ? TEACHING_ITEMS : []),
+    ...studyItems,
+    // Teaching already carries the Action center, so a lecturer never gets it twice.
+    ...(isClassAdmin && !isLecturer ? LEADER_ITEMS : []),
     ...(showUniversityInfo ? UNIVERSITY_ITEMS : []),
     ...(isAuthenticated ? ACCOUNT_ITEMS : []),
   ].filter((item) => !item.requiresAuth || isAuthenticated);
 
   // Pick the most specific match so a nested page keeps its section active.
-  const activeHref = items
-    .map((item) => item.href)
-    .filter((href) => pathname === href || pathname.startsWith(`${href}/`))
-    .sort((left, right) => right.length - left.length)[0];
+  const activeHref = getActiveNavHref(
+    pathname,
+    items.map((item) => item.href),
+  );
 
   const renderItem = (item: NavItem) => {
     if (item.requiresAuth && !isAuthenticated) {
@@ -177,14 +83,11 @@ export function WorkspaceNav({
             "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
             compact && "justify-center px-2",
             isActive
-              ? "bg-accent-soft text-accent font-medium"
-              : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              ? "bg-accent-soft text-accent font-medium shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)] dark:bg-[#5b6b45] dark:text-[#efede7]"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground dark:text-[#a19d92] dark:hover:bg-white/[0.06] dark:hover:text-[#efede7]",
           )}
         >
-          <NavIcon
-            Icon={item.icon}
-            isActive={isActive}
-          />
+          <NavIcon Icon={item.icon} />
           <span className={cn("truncate", compact && "sr-only")}>
             {item.label}
           </span>
@@ -195,13 +98,23 @@ export function WorkspaceNav({
 
   return (
     <div className="flex flex-col gap-6">
-      <NavSection
-        label="Study"
-        compact={compact}
-      >
-        {STUDY_ITEMS.map(renderItem)}
-      </NavSection>
-      {isClassAdmin && isAuthenticated ? (
+      {isLecturer && isAuthenticated ? (
+        <NavSection
+          label="Teaching"
+          compact={compact}
+        >
+          {TEACHING_ITEMS.map(renderItem)}
+        </NavSection>
+      ) : null}
+      {!isLecturer ? (
+        <NavSection
+          label="Study"
+          compact={compact}
+        >
+          {studyItems.map(renderItem)}
+        </NavSection>
+      ) : null}
+      {isClassAdmin && !isLecturer && isAuthenticated ? (
         <NavSection
           label="Class leader"
           compact={compact}
@@ -229,23 +142,7 @@ export function WorkspaceNav({
   );
 }
 
-/**
- * Swaps the destination icon for a spinner while its navigation is pending,
- * so a click on a slow (force-dynamic) route reads as immediate feedback
- * instead of a frozen screen until the server responds.
- */
-function NavIcon({ Icon, isActive }: { Icon: LucideIcon; isActive: boolean }) {
-  const { pending } = useLinkStatus();
-
-  if (pending && !isActive) {
-    return (
-      <Loader2
-        aria-hidden="true"
-        className="h-[18px] w-[18px] shrink-0 animate-spin"
-      />
-    );
-  }
-
+function NavIcon({ Icon }: { Icon: LucideIcon }) {
   return (
     <Icon
       aria-hidden="true"
@@ -268,7 +165,7 @@ function NavSection({
       {compact ? (
         <span className="sr-only">{label}</span>
       ) : (
-        <p className="text-muted-foreground px-3 text-[11px] font-medium tracking-[0.08em] uppercase">
+        <p className="text-muted-foreground dark:text-[#a19d92] px-3 text-[11px] font-medium tracking-[0.12em] uppercase">
           {label}
         </p>
       )}

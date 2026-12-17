@@ -70,7 +70,7 @@ function filterHref(
     params.set("q", search);
   }
 
-  return `/app/classes/${classSlug}/manage?${params.toString()}`;
+  return `/classes/${classSlug}/manage?${params.toString()}`;
 }
 
 type ManageContentTabProps = {
@@ -121,10 +121,10 @@ export async function ManageContentTab({
       params.set("q", search);
     }
 
-    redirect(`/app/classes/${classSlug}/manage?${params.toString()}`);
+    redirect(`/classes/${classSlug}/manage?${params.toString()}`);
   }
 
-  const base = `/app/classes/${classSlug}/manage`;
+  const base = `/classes/${classSlug}/manage`;
   const filters = buildFilters(counts);
   const emptyCopy = EMPTY_COPY[status];
 
@@ -203,7 +203,7 @@ export async function ManageContentTab({
               href={filterHref(classSlug, filter.status, search || undefined)}
               aria-current={isActive ? "page" : undefined}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                "inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0",
                 isActive
                   ? "border-accent bg-accent-soft text-accent"
                   : "border-border bg-surface text-muted-foreground hover:text-foreground",

@@ -1,4 +1,4 @@
-node_modules/
-.expo/
-dist/
-google-services.json
+*.apk
+gradle-8.13/
+android/app/build/
+android/.gradle/
